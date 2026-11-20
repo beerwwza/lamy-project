@@ -53,11 +53,11 @@
       {% elif tx.tx_type == 'return' %}
       <span class="text-xs px-2 py-0.5 rounded-md bg-amber-100 text-amber-700 font-medium">คืน</span>
       {% else %}
-      <span class="text-xs px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-medium">ปรับยอด</span>
+      <span class="text-xs px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-medium">{{ tx.get_tx_type_display }}</span>
       {% endif %}
     </div>
-    <div class="text-right font-bold text-sm {% if tx.tx_type == 'issue' %}text-red-500{% else %}text-emerald-600{% endif %}">
-      {% if tx.tx_type == 'issue' %}-{% else %}+{% endif %}{{ tx.quantity|floatformat:0 }}
+    <div class="text-right font-bold text-sm {% if tx.signed_quantity < 0 %}text-red-500{% else %}text-emerald-600{% endif %}">
+      {% if tx.signed_quantity > 0 %}+{% endif %}{{ tx.signed_quantity|floatformat:"-2" }}
     </div>
     <div class="text-sm font-medium" style="color:{{ dept.color }};">{{ dept.name }}</div>
     <div class="text-xs text-slate-500 min-w-0">

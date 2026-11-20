@@ -437,19 +437,19 @@ Replaces the Google Apps Script form "ใบตรวจเช็คและบ
 
 ### Tools Module (เครื่องมือ)
 
-Standalone module at `/tools/`, separated from the general Inventory module (`InventoryItem` category `tools` is excluded from `/inventory/` views). Solves per-unit tracking for identical tools (e.g. 5 impact wrenches of the same SKU):
+Standalone module at `/tools/`, separated from the general Inventory module and its stock ledger (`InventoryItem` category `tools` is excluded from `/inventory/` views, and the inventory APIs reject tool items). Solves per-unit tracking for identical tools (e.g. 5 impact wrenches of the same SKU):
 
 - `ToolUnit` — one row per physical tool (unit code, status: available/checked_out/maintenance/lost/retired), FK to `InventoryItem` (the "tool type")
 - `ToolCheckout` — per-unit borrow/return history (borrower name as free text, optional due date, `return_date IS NULL` = still checked out; overdue = `due_date` in the past and not yet returned)
 - `ToolReadinessCheck` — the tool-readiness checklist now records against a specific `ToolUnit` (in addition to the legacy item-level `item` FK); the checkout flow shows a soft warning (not a hard block) if the unit's latest check is "not ready"
-- Checkout/return also writes an `InventoryTransaction` (linked via `tool_unit`) so the shared Inventory transaction ledger still reflects tool movement
+- **`ToolUnit` + `ToolCheckout` are the single source of truth** for tools: checkout/return no longer write `InventoryTransaction` rows or stock. Tool types are still `InventoryItem(category='tools')` rows (kept for the `ToolUnit.item` / `ToolReadinessCheck.item` FKs and the MatID link) but carry no stock. Old tool transactions (`InventoryTransaction.tool_unit`) are kept as read-only history and hidden from the Inventory pages. `backfill_tool_units` is a legacy one-time command (reads the old `item.stock`).
 
 ### Material Master (รหัสวัสดุ SAP)
 
 Module at `/materials/` — the single source of truth for SAP Material IDs, used by BOM, Inventory and Tools.
 
 - `MaterialMaster` — `material_id` (unique, indexed, the real SAP number; no temporary/pending IDs), `status` (`active`/`inactive` — codes are deactivated, never deleted), `plant` (default `1010`), `material_type` (`ZSP` spare / `ZOS` other), `uom`, `material_group`, `purchasing_group`, `short_desc` (Material Description), `po_text` (full name), `sap_last_change`, `source` (`sap_import`/`lamy_form`), `created_by`/`updated_by`.
-- **Linking (all optional, `on_delete=PROTECT`):** `EquipmentBOM.material` (many BOM lines → one material, `related_name='bom_lines'`) and `InventoryItem.material` (`OneToOneField`: **1 Material = 1 inventory item**, `related_name='inventory_item'`; tools are `InventoryItem` rows with category `tools`, so they get the link too). Choosing a material copies its data into the legacy columns: BOM `part_no`/`part_name` (done in `EquipmentBOMForm.clean()`), and for inventory/tools the code is forced to the Material ID, with name/unit filled when not supplied and the default category set from the type (ZSP → `spares`, ZOS → `consumables`). Inactive materials cannot be newly linked.
+- **Linking (all optional, `on_delete=PROTECT`):** `EquipmentBOM.material` (many BOM lines → one material, `related_name='bom_lines'`) and `InventoryItem.material` (`OneToOneField`: **1 Material = 1 inventory item** — several departments share that one item via `InventoryStock` rows, `related_name='inventory_item'`; tools are `InventoryItem` rows with category `tools`, so they get the link too). Choosing a material copies its data into the legacy columns: BOM `part_no`/`part_name` (done in `EquipmentBOMForm.clean()`), and for inventory/tools the code is forced to the Material ID, with name/unit filled when not supplied and the default category set from the type (ZSP → `spares`, ZOS → `consumables`). Inactive materials cannot be newly linked.
 - **Pages:** list (search by ID / short name / full name; filter by type, group, UoM, status; 50 per page), detail ("ใช้ที่ไหน": BOM lines per machine with Q'ty/Storeroom/Balance + the linked inventory or tool item), add/edit form. A live similar-name hint appears while typing, and on save a similar name (difflib `SequenceMatcher` ≥ 0.6 over keyword-filtered candidates) shows a warning list that must be ticked to confirm — warn, never hard-block. Duplicate or blank IDs are rejected.
 - **Search picker:** BOM form (`equipment_data.html`), the Inventory add/edit modals and the Tools "add type" modal share a vanilla-JS picker (`includes/material_picker_field.html` + `material_picker_js.html`) that calls `/api/materials/search/`.
 - **Permissions:** viewing needs only login; add/edit needs the new `write_materials` permission (`module_required('materials')`, Group "Materials Staff"). The sidebar entry is shown to anyone who can write materials, inventory, equipment or tools.
@@ -555,8 +555,10 @@ Shop
 └── LatheJob               (job_no auto-generated JOB-YYMM-NNN, unique; job_value = sum of labor/material/machine/service cost when any factor > 0; attachment = Drive file ID + attachment_name; free-text machine; Decimal hours/pieces/costs; created_at/updated_at/updated_by)
 
 Inventory
-├── InventoryItem          (stock item: tools/spares/consumables/lubricants; soft-delete via is_active; optional image; optional material OneToOne → MaterialMaster)
-├── InventoryTransaction   (receive/issue/return/adjust; auto-updates item.stock; optional tool_unit FK)
+├── InventoryItem          (stock item: tools/spares/consumables/lubricants; soft-delete via is_active; optional image; optional material OneToOne → MaterialMaster;
+│                           `stock` = cached total of all departments; `department` = primary/default dept; `min_stock`/`max_stock`/`location` are deprecated — use InventoryStock)
+├── InventoryStock         (per-department stock: item × department, unique pair; `stock`, `min_stock`, `max_stock`, `location`; one item/MatID can be held by many departments)
+├── InventoryTransaction   (receive/issue/return/adjust/loan; auto-updates the InventoryStock row of tx.department and the item.stock total — tool items never touch stock; `adjust` rows carry `reason` + `qty_before`; optional tool_unit FK kept for legacy history)
 └── ToolReadinessCheck     (readiness checklist for tools before checkout; optional tool_unit FK)
 
 Material Master (รหัสวัสดุ SAP — /materials/)
@@ -752,6 +754,8 @@ The old `/api/lathe/` JSON endpoint was removed.
 
 ### Inventory
 
+Stock is kept **per department storeroom** (`InventoryStock`); cross-department loans cut the owner's stock only and the stock card shows the quantity currently out with borrowers. **Known limitation:** unit price is the latest receive price (no moving-average valuation yet, because price data is incomplete).
+
 | Method | URL | Description |
 |---|---|---|
 | GET | `/inventory/` | Inventory dashboard (KPIs, low stock, recent tx, dept summary) |
@@ -764,10 +768,13 @@ The old `/api/lathe/` JSON endpoint was removed.
 | GET | `/inventory/receive/` | รับสินค้าเข้า — item picker + receive-with-PO modal |
 | GET | `/inventory/readiness/` | ตรวจสอบความพร้อมเครื่องมือ — readiness checklist history |
 | GET/POST | `/inventory/readiness/add/` | Record a new tool readiness check |
-| POST | `/api/inventory/checkout/` | JSON API: issue/return a transaction |
-| POST | `/api/inventory/receive/` | JSON API: receive stock with PO |
-| POST | `/api/inventory/add-item/` | JSON API: create new inventory item (optional `material` = MaterialMaster id → code forced to Material ID; one item per material) |
-| POST | `/api/inventory/item/<pk>/edit/` | JSON API: edit item (`material` key: absent = keep link, id = (re)link, empty = unlink) |
+| POST | `/api/inventory/checkout/` | JSON API: issue/return a transaction (stock and returnable qty are checked per `dept`; an **issue** must name a machine (`equipment_id`/`maintenance_log_id`) **or** carry a reason in `note` — the machine list is still being imported) |
+| POST | `/api/inventory/receive/` | JSON API: receive stock with PO (`dept` = which department's stock; row auto-created) |
+| GET | `/inventory/count/?dept=` | Stock-count sheet for one department's storeroom (enter counted qty per item) |
+| POST | `/api/inventory/adjust/` | JSON API: stock count / adjustment for one department — `{dept, reason, note, entries:[{item_id, counted}]}`; computes the difference, requires a reason when any difference exists (`other` also needs a note), all-or-nothing, rejects tool items |
+| POST | `/api/inventory/loan/` | JSON API: cross-department loan out/return (`from_department` = owner whose stock is cut, `to_department` = borrower, no stock credited to borrower) |
+| POST | `/api/inventory/add-item/` | JSON API: create new inventory item (optional `material` = MaterialMaster id → code forced to Material ID; one item per material). If the code/material already exists, adds the chosen `department` as a new stock row of that item instead (error if that department already has it) |
+| POST | `/api/inventory/item/<pk>/edit/` | JSON API: edit item (`material` key: absent = keep link, id = (re)link, empty = unlink; `dept` + `min_stock`/`max_stock`/`location` edit that department's stock row) |
 | POST | `/api/inventory/item/<pk>/delete/` | JSON API: soft-delete item (sets `is_active=False`) |
 | POST | `/api/inventory/item/<pk>/upload-image/` | Multipart API: upload/replace item image |
 

@@ -3,7 +3,8 @@ from myapp.models import InventoryItem, ToolUnit
 
 
 class Command(BaseCommand):
-    help = 'Create ToolUnit rows for existing InventoryItem(category=tools) so their stock count matches individually tracked units'
+    help = ('LEGACY one-time command: create ToolUnit rows for old InventoryItem(category=tools) from their old item.stock count. '
+            'Tools no longer use the inventory stock ledger — ToolUnit/ToolCheckout are the source of truth.')
 
     def add_arguments(self, parser):
         parser.add_argument('--apply', action='store_true', help='Actually create the units (default is dry-run preview)')

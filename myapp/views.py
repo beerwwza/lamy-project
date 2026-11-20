@@ -4060,6 +4060,11 @@ DEPARTMENT_META = {
 }
 
 
+def _inv_txs():
+    """สมุดสต็อก Inventory — ไม่รวมเครื่องมือ (เครื่องมือใช้ ToolUnit/ToolCheckout; แถวเก่าใน DB คงไว้เป็นประวัติ)"""
+    return InventoryTransaction.objects.exclude(item__category='tools')
+
+
 def _to_decimal(value, default='0'):
     try:
         return Decimal(str(value))
@@ -4074,13 +4079,15 @@ def _to_decimal(value, default='0'):
 def inventory_dashboard(request):
     # หมวด 'tools' แยกไปอยู่โมดูลเครื่องมือ (/tools/) แล้ว — ไม่นับรวมในภาพรวม Inventory ทั่วไป
     items = InventoryItem.objects.filter(is_active=True).exclude(category='tools')
-    low_stock = items.filter(stock__lte=F('min_stock'))
+    # สต็อกแยกรายแผนก: 1 แถว = 1 รายการ × 1 แผนก
+    rows = InventoryStock.objects.filter(item__in=items).select_related('item')
+    low_stock = rows.filter(stock__lte=F('min_stock'))
 
     # สรุปแยกแผนก
     dept_stats = []
     for key, meta in DEPARTMENT_META.items():
-        di = items.filter(department=key)
-        issued = (InventoryTransaction.objects
+        di = rows.filter(department=key)
+        issued = (_inv_txs()
                   .filter(department=key, tx_type='issue')
                   .aggregate(s=Sum('quantity'))['s'] or 0)
         dept_stats.append({
@@ -4088,16 +4095,16 @@ def inventory_dashboard(request):
             'total': di.count(),
             'low': di.filter(stock__lte=F('min_stock')).count(),
             'issued': issued,
-            'value': sum(i.stock_value for i in di),
+            'value': sum(r.stock_value for r in di),
         })
 
     context = {
         'total_items':     items.count(),
         'low_stock_count': low_stock.count(),
-        'tx_total':        InventoryTransaction.objects.count(),
-        'total_value':     sum(i.stock_value for i in items),
+        'tx_total':        _inv_txs().count(),
+        'total_value':     sum(r.stock_value for r in rows),
         'low_stock_items': low_stock[:6],
-        'recent_txs':      InventoryTransaction.objects.select_related('item')[:8],
+        'recent_txs':      _inv_txs().select_related('item')[:8],
         'dept_stats':      dept_stats,
         'category_meta':   CATEGORY_META,
         'department_meta': DEPARTMENT_META,
@@ -4118,14 +4125,16 @@ def inventory_help(request):
 # =====================================================================
 @login_required
 def inventory_list(request):
-    items = InventoryItem.objects.filter(is_active=True).exclude(category='tools')
+    # 1 แถว = 1 รายการ × 1 แผนก (รหัสเดียวกันที่อยู่หลายแผนกจะแสดงหลายแถว)
+    items = (InventoryStock.objects.filter(item__is_active=True)
+             .exclude(item__category='tools').select_related('item'))
     cat    = request.GET.get('cat', '')
     dept   = request.GET.get('dept', '')
     status = request.GET.get('status', '')
     q      = request.GET.get('q', '')
 
     if cat:
-        items = items.filter(category=cat)
+        items = items.filter(item__category=cat)
     if dept:
         items = items.filter(department=dept)
     if status == 'low':
@@ -4133,7 +4142,18 @@ def inventory_list(request):
     elif status == 'out':
         items = items.filter(stock__lte=0)
     if q:
-        items = items.filter(Q(name__icontains=q) | Q(code__icontains=q))
+        items = items.filter(Q(item__name__icontains=q) | Q(item__code__icontains=q))
+
+    # outstanding_issued ต่อแผนก (เบิกแล้วยังไม่คืน) — คำนวณทีเดียวต่อหน้า กัน query ต่อแถว
+    out_map = {
+        (g['item_id'], g['department']): (g['i'] or Decimal(0)) - (g['r'] or Decimal(0))
+        for g in InventoryTransaction.objects.filter(tx_type__in=['issue', 'return'])
+        .values('item_id', 'department')
+        .annotate(i=Sum('quantity', filter=Q(tx_type='issue')), r=Sum('quantity', filter=Q(tx_type='return')))
+    }
+    items = list(items)
+    for row in items:
+        row.outstanding = out_map.get((row.item_id, row.department), Decimal(0))
 
     context = {
         'items': items,
@@ -4154,12 +4174,27 @@ def inventory_list(request):
 @login_required
 def inventory_stock_card(request, pk):
     item = get_object_or_404(InventoryItem, pk=pk)
+    if item.category == 'tools':
+        return redirect('tools_type_detail', item.pk)
+    stocks = list(item.stocks.all())
+    # ยืมข้ามแผนก: ยอดที่ยังอยู่ที่ผู้ยืม (ไม่ได้นับในยอดคงเหลือของใคร) แยกตามแผนกเจ้าของ
+    on_loan = {
+        g['department']: (g['o'] or Decimal(0)) - (g['r'] or Decimal(0))
+        for g in item.transactions.filter(tx_type__in=['loan_out', 'loan_return']).values('department')
+        .annotate(o=Sum('quantity', filter=Q(tx_type='loan_out')), r=Sum('quantity', filter=Q(tx_type='loan_return')))
+    }
+    for s in stocks:
+        s.outstanding = item.outstanding_issued_for(s.department)
+        s.on_loan = max(on_loan.get(s.department, Decimal(0)), Decimal(0))
     context = {
         'item': item,
+        'stocks': stocks,
+        'loaned_total': sum(s.on_loan for s in stocks),
+        'adjust_reasons': InventoryTransaction.ADJUST_REASONS,
         'transactions': item.transactions.select_related('maintenance_log', 'equipment')[:30],
         'category_meta': CATEGORY_META,
         'department_meta': DEPARTMENT_META,
-        'category_choices': InventoryItem.CATEGORY_CHOICES,
+        'category_choices': [c for c in InventoryItem.CATEGORY_CHOICES if c[0] != 'tools'],
         'department_choices': InventoryItem.DEPARTMENT_CHOICES,
         'equipment_choices': Equipment.objects.all().order_by('equipment_id'),
         'process_choices': list(ProcessCategory.objects.filter(is_active=True).order_by('name').values_list('name', flat=True)),
@@ -4174,16 +4209,17 @@ def inventory_stock_card(request, pk):
 def inventory_dept_summary(request):
     cards = []
     for key, meta in DEPARTMENT_META.items():
-        di = InventoryItem.objects.filter(department=key, is_active=True)
-        issued = (InventoryTransaction.objects
+        di = (InventoryStock.objects.filter(department=key, item__is_active=True)
+              .exclude(item__category='tools').select_related('item'))
+        issued = (_inv_txs()
                   .filter(department=key, tx_type='issue')
                   .aggregate(s=Sum('quantity'))['s'] or 0)
         cards.append({
             'key': key, 'name': meta['name'], 'color': meta['color'],
             'total': di.count(),
-            'low': di.exclude(category='tools').filter(stock__lte=F('min_stock')).count(),
+            'low': di.exclude(item__category='tools').filter(stock__lte=F('min_stock')).count(),
             'issued': issued,
-            'value': sum(i.stock_value for i in di),
+            'value': sum(r.stock_value for r in di),
         })
     return render(request, 'myapp/inventory/dept_summary.html',
                   {'cards': cards, 'category_meta': CATEGORY_META})
@@ -4192,19 +4228,40 @@ def inventory_dept_summary(request):
 @login_required
 def inventory_dept_detail(request, key):
     meta = DEPARTMENT_META.get(key)
-    items = InventoryItem.objects.filter(department=key, is_active=True)
-    txs = InventoryTransaction.objects.filter(department=key).select_related('item')
+    items = (InventoryStock.objects.filter(department=key, item__is_active=True)
+             .exclude(item__category='tools').select_related('item'))
+    txs = _inv_txs().filter(department=key).select_related('item')
     context = {
         'dept_key': key, 'dept_meta': meta,
         'items': items,
         'recent_txs': txs[:8],
         'issued': txs.filter(tx_type='issue').aggregate(s=Sum('quantity'))['s'] or 0,
         'received': txs.filter(tx_type='receive').aggregate(s=Sum('quantity'))['s'] or 0,
-        'low_count': items.exclude(category='tools').filter(stock__lte=F('min_stock')).count(),
-        'total_value': sum(i.stock_value for i in items),
+        'low_count': items.exclude(item__category='tools').filter(stock__lte=F('min_stock')).count(),
+        'total_value': sum(r.stock_value for r in items),
         'category_meta': CATEGORY_META,
     }
     return render(request, 'myapp/inventory/dept_detail.html', context)
+
+
+# =====================================================================
+# 4b) COUNT SHEET — ใบนับสต็อกประจำแผนก (กรอกยอดที่นับได้จริง → api_inventory_adjust)
+# =====================================================================
+@login_required
+def inventory_count(request):
+    dept = request.GET.get('dept') or 'maintenance'
+    if dept not in DEPARTMENT_META:
+        dept = 'maintenance'
+    rows = (InventoryStock.objects.filter(department=dept, item__is_active=True)
+            .exclude(item__category='tools').select_related('item').order_by('item__code'))
+    context = {
+        'dept': dept, 'dept_meta': DEPARTMENT_META[dept],
+        'rows': rows,
+        'department_choices': InventoryItem.DEPARTMENT_CHOICES,
+        'adjust_reasons': InventoryTransaction.ADJUST_REASONS,
+        'can_write': request.user.is_superuser or (request.user.is_staff and request.user.has_perm('myapp.write_inventory')),
+    }
+    return render(request, 'myapp/inventory/count.html', context)
 
 
 # =====================================================================
@@ -4212,7 +4269,7 @@ def inventory_dept_detail(request, key):
 # =====================================================================
 @login_required
 def inventory_tx_list(request):
-    txs = InventoryTransaction.objects.select_related('item')
+    txs = _inv_txs().select_related('item')
     t_type = request.GET.get('type', '')
     dept   = request.GET.get('dept', '')
     if t_type:
@@ -4279,26 +4336,37 @@ def inventory_loans_list(request):
 # 6) API — เบิก-คืน / รับเข้า / เพิ่มรายการ  (เรียกด้วย fetch + CSRF)
 #    คืน JSON ให้ JS อัปเดตหน้าได้แบบ real-time
 # =====================================================================
+TOOL_NOT_IN_LEDGER_ERROR = 'เครื่องมือจัดการที่โมดูลเครื่องมือ (/tools/) ไม่ใช้สมุดสต็อก Inventory'
+
+
 @login_required
 @module_required('inventory')
 @require_POST
 def api_inventory_checkout(request):
-    """เบิกออก / คืน เครื่องมือช่าง"""
+    """เบิกออก / คืน วัสดุอะไหล่ (เครื่องมือช่างใช้โมดูลเครื่องมือ /tools/)"""
     data = json.loads(request.body or '{}')
     item = get_object_or_404(InventoryItem, pk=data.get('item_id'))
+    if item.category == 'tools':
+        return JsonResponse({'error': TOOL_NOT_IN_LEDGER_ERROR}, status=400)
     tx_type = data.get('type', 'issue')      # 'issue' หรือ 'return'
     qty = _to_decimal(data.get('quantity', 1))
+    dept = data.get('dept') or item.department
 
     if not data.get('employee'):
         return JsonResponse({'error': 'กรุณากรอกชื่อพนักงาน'}, status=400)
-    if tx_type == 'issue' and item.stock < qty:
+    # เบิกต้องบอกว่าเอาไปใช้กับอะไร: ระบุเครื่องจักร/ใบแจ้งซ่อม ถ้าไม่ได้ (เครื่องจักรยังนำเข้าไม่ครบ) ให้เขียนเหตุผลแทน
+    if tx_type == 'issue' and not (data.get('equipment_id') or data.get('maintenance_log_id')
+                                   or (data.get('note') or '').strip()):
+        return JsonResponse({'error': 'กรุณาระบุเครื่องจักร หรือเขียนเหตุผลการเบิกในหมายเหตุ'}, status=400)
+    if tx_type == 'issue' and item.stock_in(dept) < qty:
         return JsonResponse({'error': 'Stock ไม่เพียงพอ'}, status=400)
-    if tx_type == 'return' and qty > item.outstanding_issued:
-        return JsonResponse({'error': f'คืนได้ไม่เกินยอดที่เบิกไป ({item.outstanding_issued} {item.unit})'}, status=400)
+    outstanding = item.outstanding_issued_for(dept)
+    if tx_type == 'return' and qty > outstanding:
+        return JsonResponse({'error': f'คืนได้ไม่เกินยอดที่เบิกไป ({outstanding} {item.unit})'}, status=400)
 
     tx = InventoryTransaction.objects.create(
         item=item, tx_type=tx_type, quantity=qty,
-        department=data.get('dept', item.department),
+        department=dept,
         work_group=data.get('work_group', ''),
         equipment_id=data.get('equipment_id') or None,
         employee_name=data.get('employee', ''),
@@ -4307,7 +4375,7 @@ def api_inventory_checkout(request):
         maintenance_log_id=data.get('maintenance_log_id') or None,
         created_by=request.user,
     )
-    return JsonResponse({'success': True, 'new_stock': float(item.stock), 'tx_id': tx.id})
+    return JsonResponse({'success': True, 'new_stock': float(item.stock_in(dept)), 'tx_id': tx.id})
 
 
 @login_required
@@ -4317,13 +4385,16 @@ def api_inventory_receive(request):
     """รับสินค้าเข้าคลัง (พร้อม PO)"""
     data = json.loads(request.body or '{}')
     item = get_object_or_404(InventoryItem, pk=data.get('item_id'))
+    if item.category == 'tools':
+        return JsonResponse({'error': TOOL_NOT_IN_LEDGER_ERROR}, status=400)
     if not data.get('po_number'):
         return JsonResponse({'error': 'กรุณาระบุเลขที่ PO'}, status=400)
 
+    dept = data.get('dept') or item.department
     InventoryTransaction.objects.create(
         item=item, tx_type='receive',
         quantity=_to_decimal(data.get('quantity', 1)),
-        department=data.get('dept', item.department),
+        department=dept,
         work_group=data.get('work_group', ''),
         equipment_id=data.get('equipment_id') or None,
         employee_name=request.user.get_full_name() or request.user.username,
@@ -4336,12 +4407,16 @@ def api_inventory_receive(request):
     if price:
         item.unit_price = _to_decimal(price)
         item.save(update_fields=['unit_price'])
-    return JsonResponse({'success': True, 'new_stock': float(item.stock)})
+    return JsonResponse({'success': True, 'new_stock': float(item.stock_in(dept))})
 
 
-def _inventory_outstanding_loan(item, to_department):
-    """ยอดค้างคืนของ item ที่แผนก to_department ยืมไป (Σloan_out − Σloan_return)"""
-    agg = InventoryTransaction.objects.filter(item=item, to_department=to_department).aggregate(
+def _inventory_outstanding_loan(item, to_department, from_department=None):
+    """ยอดค้างคืนของ item ที่แผนก to_department ยืมไป (Σloan_out − Σloan_return)
+       from_department = แผนกเจ้าของ — ใส่เพื่อไม่ให้ยอดคืนปนข้ามเจ้าของเมื่อรายการอยู่หลายแผนก"""
+    qs = InventoryTransaction.objects.filter(item=item, to_department=to_department)
+    if from_department:
+        qs = qs.filter(department=from_department)
+    agg = qs.aggregate(
         loaned=Sum('quantity', filter=Q(tx_type='loan_out')),
         returned=Sum('quantity', filter=Q(tx_type='loan_return')),
     )
@@ -4353,31 +4428,34 @@ def _inventory_outstanding_loan(item, to_department):
 @require_POST
 def api_inventory_loan(request):
     """ยืมออกข้ามแผนก / คืนของยืม — แยกจาก issue/return ปกติ เพราะเป็นการยืมที่คาดว่าจะได้คืน
-       department ของ transaction คือแผนกเจ้าของ (item.department), to_department คือแผนกผู้ยืม"""
+       department ของ transaction คือแผนกเจ้าของ (from_department — ไม่ส่งมาใช้ item.department), to_department คือแผนกผู้ยืม"""
     data = json.loads(request.body or '{}')
     item = get_object_or_404(InventoryItem, pk=data.get('item_id'))
+    if item.category == 'tools':
+        return JsonResponse({'error': TOOL_NOT_IN_LEDGER_ERROR}, status=400)
     tx_type = data.get('type', 'loan_out')  # 'loan_out' หรือ 'loan_return'
     qty = _to_decimal(data.get('quantity', 1))
     to_department = data.get('to_department', '')
+    from_department = data.get('from_department') or item.department
 
     if tx_type not in ('loan_out', 'loan_return'):
         return JsonResponse({'error': 'ประเภทรายการไม่ถูกต้อง'}, status=400)
     if not to_department:
         return JsonResponse({'error': 'กรุณาระบุแผนกผู้ยืม'}, status=400)
-    if to_department == item.department:
+    if to_department == from_department:
         return JsonResponse({'error': 'แผนกผู้ยืมต้องไม่ใช่แผนกเจ้าของรายการนี้'}, status=400)
     if not data.get('employee'):
         return JsonResponse({'error': 'กรุณากรอกชื่อพนักงาน'}, status=400)
-    if tx_type == 'loan_out' and item.stock < qty:
+    if tx_type == 'loan_out' and item.stock_in(from_department) < qty:
         return JsonResponse({'error': 'Stock ไม่เพียงพอ'}, status=400)
     if tx_type == 'loan_return':
-        outstanding = _inventory_outstanding_loan(item, to_department)
+        outstanding = _inventory_outstanding_loan(item, to_department, from_department)
         if qty > outstanding:
             return JsonResponse({'error': f'คืนได้ไม่เกินยอดที่ยืมไป ({outstanding} {item.unit})'}, status=400)
 
     tx = InventoryTransaction.objects.create(
         item=item, tx_type=tx_type, quantity=qty,
-        department=item.department,
+        department=from_department,
         to_department=to_department,
         due_date=data.get('due_date') or None if tx_type == 'loan_out' else None,
         work_group=data.get('work_group', ''),
@@ -4385,12 +4463,70 @@ def api_inventory_loan(request):
         note=data.get('note', ''),
         created_by=request.user,
     )
-    return JsonResponse({'success': True, 'new_stock': float(item.stock), 'tx_id': tx.id})
+    return JsonResponse({'success': True, 'new_stock': float(item.stock_in(from_department)), 'tx_id': tx.id})
 
 
-def _resolve_inventory_material(data, current_item=None):
+@login_required
+@module_required('inventory')
+@require_POST
+def api_inventory_adjust(request):
+    """นับ/ปรับยอดสต็อกของ 1 แผนก — ส่งยอดที่นับได้จริง ระบบคำนวณส่วนต่างแล้วบันทึกเป็น transaction 'adjust'
+       body: {dept, reason, note, entries: [{item_id, counted}]} · ต้องมีเหตุผลเมื่อมีส่วนต่าง · ทำทั้งชุดหรือไม่ทำเลย"""
+    data = json.loads(request.body or '{}')
+    dept = data.get('dept')
+    reason = data.get('reason') or ''
+    note = (data.get('note') or '').strip()
+    entries = data.get('entries') or []
+    if dept not in DEPARTMENT_META:
+        return JsonResponse({'error': 'แผนกไม่ถูกต้อง'}, status=400)
+    if reason and reason not in dict(InventoryTransaction.ADJUST_REASONS):
+        return JsonResponse({'error': 'เหตุผลไม่ถูกต้อง'}, status=400)
+    if not entries:
+        return JsonResponse({'error': 'ไม่มีรายการที่นับ'}, status=400)
+
+    planned = []
+    for e in entries:
+        item = InventoryItem.objects.filter(pk=e.get('item_id'), is_active=True).first()
+        if item is None:
+            return JsonResponse({'error': 'ไม่พบรายการที่นับ'}, status=400)
+        if item.category == 'tools':
+            return JsonResponse({'error': TOOL_NOT_IN_LEDGER_ERROR}, status=400)
+        try:
+            counted = Decimal(str(e.get('counted')))
+        except (InvalidOperation, TypeError):
+            return JsonResponse({'error': f'ยอดที่นับของ {item.code} ไม่ถูกต้อง'}, status=400)
+        if counted < 0:
+            return JsonResponse({'error': f'ยอดที่นับของ {item.code} ติดลบไม่ได้'}, status=400)
+        planned.append((item, counted))
+
+    with transaction.atomic():
+        matched, adjusted = 0, 0
+        who = request.user.get_full_name() or request.user.username
+        for item, counted in planned:
+            system = item.stock_in(dept)
+            diff = counted - system
+            if diff == 0:
+                matched += 1
+                continue
+            if not reason:
+                transaction.set_rollback(True)
+                return JsonResponse({'error': 'กรุณาเลือกเหตุผลการปรับยอด'}, status=400)
+            if reason == 'other' and not note:
+                transaction.set_rollback(True)
+                return JsonResponse({'error': 'เลือก "อื่น ๆ" ต้องระบุรายละเอียดในหมายเหตุ'}, status=400)
+            InventoryTransaction.objects.create(
+                item=item, tx_type='adjust', quantity=diff, department=dept,
+                qty_before=system, reason=reason, note=note,
+                employee_name=who, created_by=request.user,
+            )
+            adjusted += 1
+    return JsonResponse({'success': True, 'matched': matched, 'adjusted': adjusted})
+
+
+def _resolve_inventory_material(data, current_item=None, allow_existing=False):
     """อ่าน data['material'] (id ภายในของ MaterialMaster) -> (material, error)
-       คืน (None, None) เมื่อไม่ได้เลือก · 1 Material ผูกได้กับ 1 รายการคลังเท่านั้น"""
+       คืน (None, None) เมื่อไม่ได้เลือก · 1 Material ผูกได้กับ 1 รายการคลังเท่านั้น
+       allow_existing=True (ตอนเพิ่มรายการ): Material ที่มีรายการอยู่แล้วไม่ใช่ error — ผู้เรียกเพิ่มแผนกให้รายการเดิมแทน"""
     raw = data.get('material')
     if raw in (None, '', 0, '0'):
         return None, None
@@ -4408,7 +4544,7 @@ def _resolve_inventory_material(data, current_item=None):
     if current_item:
         used = used.exclude(pk=current_item.pk)
     existing = used.first()
-    if existing:
+    if existing and not allow_existing:
         return None, f'Material {material.material_id} ถูกใช้กับรายการคลัง {existing.code} แล้ว (1 Material = 1 รายการคลัง)'
     return material, None
 
@@ -4420,9 +4556,10 @@ MATERIAL_TYPE_DEFAULT_CATEGORY = {'ZSP': 'spares', 'ZOS': 'consumables'}
 @module_required('inventory')
 @require_POST
 def api_inventory_add_item(request):
-    """เพิ่มรายการใหม่เข้าคลัง + เปิดยอดตั้งต้น (ถ้ามี)"""
+    """เพิ่มรายการใหม่เข้าคลัง + เปิดยอดตั้งต้น (ถ้ามี)
+       ถ้ารหัส/Material นี้มีรายการอยู่แล้ว จะเพิ่ม "แผนก" ใหม่ให้รายการเดิม (แยกสต็อกต่อแผนก) แทนการสร้างซ้ำ"""
     data = json.loads(request.body or '{}')
-    material, mat_error = _resolve_inventory_material(data)
+    material, mat_error = _resolve_inventory_material(data, allow_existing=True)
     if mat_error:
         return JsonResponse({'error': mat_error}, status=400)
     if material:
@@ -4433,24 +4570,40 @@ def api_inventory_add_item(request):
         data['category'] = data.get('category') or MATERIAL_TYPE_DEFAULT_CATEGORY.get(material.material_type, 'consumables')
     if not data.get('code') or not data.get('name'):
         return JsonResponse({'error': 'กรุณากรอกรหัสและชื่อรายการ'}, status=400)
-    if InventoryItem.objects.filter(code=data['code']).exists():
-        return JsonResponse({'error': 'รหัสสินค้านี้มีอยู่แล้ว'}, status=400)
+    dept = data.get('department') or 'maintenance'
+    if dept not in DEPARTMENT_META:
+        return JsonResponse({'error': 'แผนกไม่ถูกต้อง'}, status=400)
+    min_stock = _to_decimal(data.get('min_stock', 0))
+    max_stock = _to_decimal(data.get('max_stock', 0))
+    location = data.get('location', '')
 
-    item = InventoryItem.objects.create(
-        code=data['code'], name=data['name'], material=material,
-        category=data.get('category', 'consumables'),
-        department=data.get('department', 'maintenance'),
-        unit=data.get('unit', 'ชิ้น'),
-        min_stock=_to_decimal(data.get('min_stock', 0)),
-        max_stock=_to_decimal(data.get('max_stock', 0)),
-        location=data.get('location', ''),
-        unit_price=_to_decimal(data.get('unit_price', 0)),
-    )
+    item = InventoryItem.objects.filter(code=data['code']).first()
+    if item is None and material:
+        item = InventoryItem.objects.filter(material=material).first()
+    if item:
+        # รายการมีอยู่แล้ว -> เพิ่มแผนกใหม่ (ถ้าแผนกนั้นมีแถวอยู่แล้วถือว่าซ้ำจริง)
+        if not item.is_active:
+            return JsonResponse({'error': 'รายการนี้ถูกปิดใช้งานอยู่ — กรุณาติดต่อผู้ดูแลระบบ'}, status=400)
+        if item.stocks.filter(department=dept).exists():
+            return JsonResponse({'error': 'แผนกนี้มีรายการนี้อยู่แล้ว'}, status=400)
+        InventoryStock.objects.create(item=item, department=dept, min_stock=min_stock,
+                                      max_stock=max_stock, location=location)
+    else:
+        item = InventoryItem.objects.create(
+            code=data['code'], name=data['name'], material=material,
+            category=data.get('category', 'consumables'),
+            department=dept,
+            unit=data.get('unit', 'ชิ้น'),
+            min_stock=min_stock, max_stock=max_stock, location=location,
+            unit_price=_to_decimal(data.get('unit_price', 0)),
+        )
+        InventoryStock.objects.create(item=item, department=dept, min_stock=min_stock,
+                                      max_stock=max_stock, location=location)
     initial = _to_decimal(data.get('initial_stock', 0))
     if initial > 0:
         InventoryTransaction.objects.create(
             item=item, tx_type='receive', quantity=initial,
-            department=item.department,
+            department=dept,
             employee_name=request.user.get_full_name() or request.user.username,
             po_number='Initial Stock', note='เปิดบัญชีครั้งแรก',
             created_by=request.user,
@@ -4485,14 +4638,23 @@ def api_inventory_update_item(request, pk):
         item.material = material
     item.code = code
     item.name = name
-    item.category = data.get('category', item.category)
-    item.department = data.get('department', item.department)
+    new_category = data.get('category', item.category)
+    if (new_category == 'tools') != (item.category == 'tools'):
+        return JsonResponse({'error': 'เปลี่ยนหมวดเข้า/ออกจาก "เครื่องมือช่าง" ไม่ได้ — จัดการเครื่องมือที่โมดูลเครื่องมือ'}, status=400)
+    item.category = new_category
     item.unit = data.get('unit', item.unit)
-    item.min_stock = _to_decimal(data.get('min_stock', item.min_stock))
-    item.max_stock = _to_decimal(data.get('max_stock', item.max_stock))
-    item.location = data.get('location', item.location)
     item.unit_price = _to_decimal(data.get('unit_price', item.unit_price))
     item.save()
+    # min/max/ที่เก็บ เป็นของแต่ละแผนก — แก้ที่แถวสต็อกของแผนก `dept` (ไม่ส่ง dept = ไม่แตะ)
+    dept = data.get('dept')
+    if dept in DEPARTMENT_META:
+        row = item.stocks.filter(department=dept).first()
+        if row is None:
+            return JsonResponse({'error': 'รายการนี้ยังไม่มีสต็อกในแผนกที่เลือก'}, status=400)
+        row.min_stock = _to_decimal(data.get('min_stock', row.min_stock))
+        row.max_stock = _to_decimal(data.get('max_stock', row.max_stock))
+        row.location = data.get('location', row.location)
+        row.save(update_fields=['min_stock', 'max_stock', 'location'])
     return JsonResponse({'success': True})
 
 
@@ -4826,13 +4988,6 @@ def api_tools_checkout(request):
     unit.status = 'checked_out'
     unit.save(update_fields=['status', 'updated_at'])
 
-    InventoryTransaction.objects.create(
-        item=unit.item, tool_unit=unit, tx_type='issue', quantity=Decimal('1'),
-        department=checkout.department or unit.department,
-        employee_name=borrower, note=data.get('note', ''),
-        created_by=request.user,
-    )
-
     warning = None
     latest = unit.latest_readiness_check
     if latest and latest.overall_status == 'not_ready':
@@ -4862,12 +5017,6 @@ def api_tools_return(request):
     unit.status = 'available'
     unit.save(update_fields=['status', 'updated_at'])
 
-    InventoryTransaction.objects.create(
-        item=unit.item, tool_unit=unit, tx_type='return', quantity=Decimal('1'),
-        department=checkout.department or unit.department,
-        employee_name=checkout.borrower_name, note=note,
-        created_by=request.user,
-    )
     return JsonResponse({'success': True})
 
 
@@ -7857,7 +8006,7 @@ def _material_filters(request):
 @login_required
 def material_list(request):
     qs, filters = _material_filters(request)
-    page = Paginator(qs, 50).get_page(request.GET.get('page'))
+    page = Paginator(qs, 20).get_page(request.GET.get('page'))
     query = request.GET.copy()
     query.pop('page', None)
     return render(request, 'myapp/material_list.html', {

@@ -177,11 +177,23 @@ class CBMAcousticAdmin(admin.ModelAdmin):
     list_display = ('equipment', 'inspection_date', 'sound_pattern')
     list_filter = ('sound_pattern', 'inspection_date')
 
+class InventoryStockInline(admin.TabularInline):
+    model = InventoryStock
+    extra = 0
+
 @admin.register(InventoryItem)
 class InventoryItemAdmin(admin.ModelAdmin):
-    list_display  = ['code', 'name', 'category', 'department', 'stock', 'min_stock', 'is_low_stock']
+    # stock = ยอดรวมแคชของทุกแผนก (ยอดจริงรายแผนกอยู่ใน inline ด้านล่าง — แก้ยอดผ่าน transaction เท่านั้น)
+    list_display  = ['code', 'name', 'category', 'department', 'stock', 'is_low_stock']
     list_filter   = ['category', 'department', 'is_active']
     search_fields = ['code', 'name']
+    inlines       = [InventoryStockInline]
+
+@admin.register(InventoryStock)
+class InventoryStockAdmin(admin.ModelAdmin):
+    list_display  = ['item', 'department', 'stock', 'min_stock', 'max_stock', 'location']
+    list_filter   = ['department']
+    search_fields = ['item__code', 'item__name']
 
 @admin.register(InventoryTransaction)
 class InventoryTransactionAdmin(admin.ModelAdmin):

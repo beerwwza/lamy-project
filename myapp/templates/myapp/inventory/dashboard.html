@@ -55,9 +55,9 @@
       <span class="font-semibold text-sm text-slate-700 dark:text-slate-200">⚠️ รายการ Stock ต่ำ</span>
       <a href="{% url 'inventory_list' %}?status=low" class="text-xs text-indigo-500 hover:underline">คลิกดูรายละเอียด →</a>
     </div>
-    {% for item in low_stock_items %}
-    {% with cat=category_meta|get:item.category dept=department_meta|get:item.department %}
-    <a href="{% url 'inventory_stock_card' item.pk %}"
+    {% for row in low_stock_items %}
+    {% with cat=category_meta|get:row.item.category dept=department_meta|get:row.department %}
+    <a href="{% url 'inventory_stock_card' row.item.pk %}"
        class="flex items-center justify-between px-5 py-3 border-b border-slate-50 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors no-underline">
       <div class="flex items-center gap-3 min-w-0">
         <span class="text-xs px-2 py-0.5 rounded-md font-medium flex-shrink-0"
@@ -65,13 +65,13 @@
           {{ cat.icon }} {{ cat.name }}
         </span>
         <div class="min-w-0">
-          <p class="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">{{ item.name }}</p>
+          <p class="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">{{ row.item.name }}</p>
           <p class="text-xs text-slate-400">{{ dept.name }}</p>
         </div>
       </div>
       <div class="text-right flex-shrink-0 ml-3">
-        <p class="text-sm font-black text-red-500">{{ item.stock }}</p>
-        <p class="text-xs text-slate-400">Min {{ item.min_stock }}</p>
+        <p class="text-sm font-black text-red-500">{{ row.stock }}</p>
+        <p class="text-xs text-slate-400">Min {{ row.min_stock }}</p>
       </div>
     </a>
     {% endwith %}
@@ -95,15 +95,15 @@
         {% elif tx.tx_type == 'return' %}
         <span class="text-xs px-2 py-0.5 rounded-md bg-amber-100 text-amber-700 font-medium flex-shrink-0">คืน</span>
         {% else %}
-        <span class="text-xs px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-medium flex-shrink-0">ปรับยอด</span>
+        <span class="text-xs px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-medium flex-shrink-0">{{ tx.get_tx_type_display }}</span>
         {% endif %}
         <div class="min-w-0">
           <p class="text-sm text-slate-700 dark:text-slate-200 truncate">{{ tx.item.name }}</p>
           <p class="text-xs text-slate-400">{{ tx.created_at|date:"d/m/Y วันที่ H:i น." }}</p>
         </div>
       </div>
-      <span class="text-sm font-bold flex-shrink-0 ml-3 {% if tx.tx_type == 'issue' %}text-red-500{% else %}text-emerald-600{% endif %}">
-        {% if tx.tx_type == 'issue' %}-{% else %}+{% endif %}{{ tx.quantity|floatformat:0 }}
+      <span class="text-sm font-bold flex-shrink-0 ml-3 {% if tx.signed_quantity < 0 %}text-red-500{% else %}text-emerald-600{% endif %}">
+        {% if tx.signed_quantity > 0 %}+{% endif %}{{ tx.signed_quantity|floatformat:"-2" }}
       </span>
     </div>
     {% empty %}

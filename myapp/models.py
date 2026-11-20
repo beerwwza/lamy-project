@@ -1168,7 +1168,7 @@ class InventoryItem(models.Model):
         """True ถ้ายอดคงเหลือ <= สต็อกขั้นต่ำ (ยกเว้นหมวดเครื่องมือช่าง — ไม่ต้องแจ้งเตือน)"""
         if self.category == 'tools':
             return False
-        return self.stock <= self.min_stock
+        return any(s.stock <= s.min_stock for s in self.stocks.all())
 
     @property
     def outstanding_issued(self):
@@ -1179,14 +1179,66 @@ class InventoryItem(models.Model):
         )
         return (agg['issued'] or Decimal(0)) - (agg['returned'] or Decimal(0))
 
+    def outstanding_issued_for(self, department):
+        """ยอดเบิกที่ยังไม่คืน เฉพาะแผนกนั้น"""
+        agg = self.transactions.filter(department=department).aggregate(
+            issued=Sum('quantity', filter=Q(tx_type='issue')),
+            returned=Sum('quantity', filter=Q(tx_type='return')),
+        )
+        return (agg['issued'] or Decimal(0)) - (agg['returned'] or Decimal(0))
+
+    def stock_in(self, department):
+        """ยอดคงเหลือของแผนกนั้น (ไม่มีแถว = 0) — เครื่องมือไม่อยู่ในสมุดสต็อก (ดูโมดูลเครื่องมือ)"""
+        row = self.stocks.filter(department=department).first()
+        return row.stock if row else Decimal(0)
+
     @property
     def stock_value(self):
-        """มูลค่าคงคลัง = ยอด x ราคา/หน่วย"""
+        """มูลค่าคงคลังรวมทุกแผนก = ยอดรวม x ราคา/หน่วย"""
         return self.stock * self.unit_price
 
     @property
     def stock_percent(self):
         """% เทียบสต็อกสูงสุด (ใช้วาด progress bar)"""
+        if self.max_stock and self.max_stock > 0:
+            return min(100, round((self.stock / self.max_stock) * 100))
+        return 0
+
+
+class InventoryStock(models.Model):
+    """ยอดคงเหลือของรายการหนึ่ง ๆ แยกตามแผนก — 1 รายการ/MatID มีได้หลายแผนก แต่ละแผนกถือยอดของตัวเอง
+       (InventoryItem.stock = ยอดรวมแคชของทุกแผนก · min/max/location ระดับรายการเลิกใช้ ให้ใช้ของแถวนี้)"""
+
+    item       = models.ForeignKey(InventoryItem, on_delete=models.CASCADE,
+                                   related_name='stocks', verbose_name="รายการ")
+    department = models.CharField(max_length=20, choices=InventoryItem.DEPARTMENT_CHOICES, verbose_name="แผนก")
+    stock      = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name="ยอดคงเหลือ")
+    min_stock  = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name="สต็อกขั้นต่ำ")
+    max_stock  = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name="สต็อกสูงสุด")
+    location   = models.CharField(max_length=100, blank=True, verbose_name="ที่จัดเก็บ")
+
+    class Meta:
+        unique_together = [('item', 'department')]
+        ordering = ['item__code', 'department']
+        verbose_name = "สต็อกรายแผนก (Inventory Stock)"
+        verbose_name_plural = "สต็อกรายแผนก (Inventory Stocks)"
+
+    def __str__(self):
+        return f"{self.item.code} @ {self.department}: {self.stock}"
+
+    @property
+    def is_low_stock(self):
+        """True ถ้ายอด <= สต็อกขั้นต่ำ (ยกเว้นหมวดเครื่องมือช่าง)"""
+        if self.item.category == 'tools':
+            return False
+        return self.stock <= self.min_stock
+
+    @property
+    def stock_value(self):
+        return self.stock * self.item.unit_price
+
+    @property
+    def stock_percent(self):
         if self.max_stock and self.max_stock > 0:
             return min(100, round((self.stock / self.max_stock) * 100))
         return 0
@@ -1214,6 +1266,18 @@ class InventoryTransaction(models.Model):
                                      verbose_name="แผนกผู้ยืม")
     due_date      = models.DateField(null=True, blank=True, verbose_name="กำหนดคืน (กรณียืมข้ามแผนก)")
     work_group    = models.CharField(max_length=100, blank=True, verbose_name="กลุ่มงาน")
+
+    # เฉพาะ tx_type='adjust' (นับ/ปรับยอดสต็อก): เหตุผล + ยอดในระบบก่อนปรับ เพื่อตรวจย้อนหลังได้
+    ADJUST_REASONS = [
+        ('count_diff',  'นับสต็อกพบส่วนต่าง'),
+        ('damaged',     'ชำรุดเสียหาย'),
+        ('lost',        'สูญหาย'),
+        ('entry_error', 'บันทึกผิดพลาด'),
+        ('other',       'อื่น ๆ (ระบุในหมายเหตุ)'),
+    ]
+    reason        = models.CharField(max_length=30, blank=True, choices=ADJUST_REASONS, verbose_name="เหตุผลการปรับยอด")
+    qty_before    = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True,
+                                        verbose_name="ยอดในระบบก่อนปรับ")
 
     # เชื่อมกับเครื่องจักรที่เบิกไปใช้ (Machine List) — เพื่อเก็บประวัติ/งบซ่อมของเครื่องจักรนั้น
     equipment     = models.ForeignKey('Equipment', null=True, blank=True, on_delete=models.SET_NULL,
@@ -1245,6 +1309,11 @@ class InventoryTransaction(models.Model):
     def __str__(self):
         return f"{self.get_tx_type_display()} {self.item.code} x{self.quantity}"
 
+    @property
+    def signed_quantity(self):
+        """จำนวนพร้อมเครื่องหมายตามผลต่อสต็อก (+ เพิ่ม / - ลด) — ใช้แสดงในประวัติ"""
+        return self._delta()
+
     def _delta(self):
         """ผลต่อ stock ของ transaction นี้ (+ เพิ่ม / - ลด)"""
         q = Decimal(self.quantity)
@@ -1263,8 +1332,14 @@ class InventoryTransaction(models.Model):
         is_new = self._state.adding
         super().save(*args, **kwargs)
         if is_new:
-            self.item.stock = (self.item.stock or Decimal(0)) + self._delta()
-            self.item.save(update_fields=['stock', 'updated_at'])
+            item = self.item
+            # เครื่องมือไม่อยู่ในสมุดสต็อก (ใช้ ToolUnit/ToolCheckout) — แถวเก่าที่มีอยู่เป็นแค่ประวัติ ไม่อัปเดตยอด
+            if item.category != 'tools':
+                row, _ = InventoryStock.objects.get_or_create(item=item, department=self.department)
+                row.stock = (row.stock or Decimal(0)) + self._delta()
+                row.save(update_fields=['stock'])
+                item.stock = InventoryStock.objects.filter(item=item).aggregate(s=Sum('stock'))['s'] or Decimal(0)
+                item.save(update_fields=['stock', 'updated_at'])
             if self.tx_type == 'issue' and self.equipment_id:
                 eq = self.equipment
                 eq.acc_cost = (eq.acc_cost or Decimal(0)) + Decimal(self.quantity) * (self.item.unit_price or Decimal(0))

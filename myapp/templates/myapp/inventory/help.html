@@ -33,12 +33,28 @@
     <p class="text-sm text-slate-600 dark:text-slate-300 mb-3">ใช้เมื่อนำของออกไปใช้งาน — ของที่เบิกออกไปถือว่าใช้หมดแล้ว ไม่เหมือนการ "ยืม" ที่คาดว่าจะได้ของชิ้นเดิมคืน (ดูขั้นที่ 3)</p>
     <ol class="text-sm text-slate-600 dark:text-slate-300 space-y-1 list-decimal list-inside">
       <li>เปิดหน้ารายละเอียดสินค้า ในกล่อง "บันทึกรายการ" เลือกประเภทเป็น <span class="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">เบิก</span> (ค่าเริ่มต้น)</li>
-      <li>กรอก จำนวน, แผนก, กลุ่มงาน/กระบวนการ/เครื่องจักรที่เกี่ยวข้อง (ถ้ามี) และ ชื่อพนักงาน <span class="text-red-500">*บังคับ</span></li>
+      <li>กรอก จำนวน, แผนก (ยอดจะถูกตัดจากห้องเก็บของของแผนกนั้น), และ ชื่อพนักงาน <span class="text-red-500">*บังคับ</span></li>
+      <li><span class="text-red-500">*บังคับ</span> ระบุ <strong>รหัสเครื่องจักร</strong> ที่นำของไปใช้ — ถ้าเครื่องจักรยังไม่อยู่ในระบบ ให้เว้นว่างแล้ว <strong>เขียนเหตุผลในช่องหมายเหตุ</strong> แทน (ต้องมีอย่างใดอย่างหนึ่ง)</li>
       <li>กด "บันทึก"</li>
     </ol>
     <div class="mt-3 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
       ⚠️ ถ้าของที่เบิกไปคาดว่าจะได้คืน (เช่น ยืมให้แผนกอื่นใช้ชั่วคราว) ให้เลือกประเภท "ยืมข้ามแผนก" แทน ไม่ใช่ "เบิก" (ดูขั้นที่ 3)
     </div>
+  </div>
+
+  <!-- นับสต็อก -->
+  <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
+    <div class="flex items-center gap-3 mb-2">
+      <span class="w-7 h-7 flex items-center justify-center rounded-full bg-sky-100 text-sky-700 font-bold text-sm flex-shrink-0">✓</span>
+      <h3 class="font-bold text-slate-800 dark:text-slate-100">นับสต็อก / ปรับยอด</h3>
+    </div>
+    <p class="text-sm text-slate-600 dark:text-slate-300 mb-3">ใช้เมื่อของจริงในห้องเก็บของไม่ตรงกับยอดในระบบ — <strong>ห้ามแก้ยอดตรง ๆ</strong> ต้องปรับผ่านการนับเพื่อให้ตรวจย้อนหลังได้</p>
+    <ol class="text-sm text-slate-600 dark:text-slate-300 space-y-1 list-decimal list-inside">
+      <li>เมนู <a href="{% url 'inventory_count' %}" class="text-indigo-600 hover:underline font-medium">"นับสต็อก"</a> → เลือกแผนก (ห้องเก็บของ)</li>
+      <li>กรอก "นับได้จริง" เฉพาะรายการที่นับแล้ว (ช่องว่างคือไม่แตะ) — ระบบแสดงส่วนต่างให้ทันที</li>
+      <li>เลือกเหตุผล (จำเป็นเมื่อมีส่วนต่าง; ถ้าเลือก "อื่น ๆ" ต้องเขียนหมายเหตุ) แล้วกด "บันทึกผลการนับ"</li>
+    </ol>
+    <p class="text-xs text-slate-500 mt-3">ทุกการปรับยอดเก็บไว้ในประวัติพร้อม "ยอดในระบบก่อนปรับ", เหตุผล และผู้ทำรายการ · เครื่องมือช่างไม่อยู่ในหน้านี้ (ติดตามรายชิ้นที่โมดูลเครื่องมือ)</p>
   </div>
 
   <!-- ขั้นที่ 3: ยืมข้ามแผนก -->
@@ -51,7 +67,7 @@
     <ol class="text-sm text-slate-600 dark:text-slate-300 space-y-1 list-decimal list-inside">
       <li>เปิดหน้ารายละเอียดสินค้า ในกล่อง "บันทึกรายการ" เลือกประเภทเป็น <span class="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">ยืมข้ามแผนก</span></li>
       <li>เลือก "ยืมออก/คืนของยืม" เป็น <span class="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">ยืมออก</span> (ตอนให้ยืม) หรือ <span class="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">คืนของยืม</span> (ตอนแผนกนั้นเอามาคืน)</li>
-      <li>กรอก จำนวน, แผนกผู้ยืม <span class="text-red-500">*บังคับ</span> (ต้องไม่ใช่แผนกเจ้าของสินค้านี้), กำหนดคืน (กรอกเฉพาะตอนยืมออก), ชื่อพนักงาน</li>
+      <li>กรอก จำนวน, แผนกเจ้าของ <span class="text-red-500">*บังคับ</span> (แผนกที่ให้ยืม — ยอดของแผนกนี้จะถูกตัด), แผนกผู้ยืม <span class="text-red-500">*บังคับ</span> (ต้องไม่ซ้ำแผนกเจ้าของ และผู้ยืมไม่ได้รับยอดเพิ่ม), กำหนดคืน (กรอกเฉพาะตอนยืมออก), ชื่อพนักงาน</li>
       <li>กด "บันทึก"</li>
     </ol>
     <p class="text-sm text-slate-600 dark:text-slate-300 mt-3">ดูภาพรวมยอดค้างคืนทั้งหมด (แยกตามแผนกผู้ยืม พร้อม badge สีแดงเมื่อเกินกำหนด) ได้ที่เมนู

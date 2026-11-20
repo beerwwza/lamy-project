@@ -1,0 +1,119 @@
+{% extends 'myapp/inventory/base.html' %}
+{% load inventory_extras %}
+{% block page_title %}นับสต็อก{% endblock %}
+
+{% block header_actions %}
+<a href="{% url 'inventory_dashboard' %}" class="text-sm text-slate-500 hover:text-slate-700 dark:hover:text-slate-300">← Dashboard</a>
+{% endblock %}
+
+{% block inv_content %}
+{% with tw='w-full border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm bg-white dark:bg-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500' %}
+<p class="text-sm text-slate-500 mb-4">กรอก "ยอดที่นับได้จริง" เฉพาะรายการที่นับแล้ว ระบบจะคำนวณส่วนต่างและบันทึกเป็นรายการ "ปรับยอด" พร้อมเหตุผล (ตรวจย้อนหลังได้) · รายการที่ปล่อยว่างจะไม่ถูกแตะ</p>
+
+<form method="get" class="flex flex-wrap gap-3 mb-5 items-end">
+  <div class="w-full sm:w-auto">
+    <label class="text-xs text-slate-500 block mb-1">แผนก (ห้องเก็บของ)</label>
+    <div class="relative">
+      <select name="dept" onchange="this.form.submit()" class="{{ tw }} appearance-none pr-8">
+        {% for val, label in department_choices %}
+        <option value="{{ val }}" {% if val == dept %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
+    </div>
+  </div>
+</form>
+
+<div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden mb-5">
+  <div class="overflow-auto max-h-[60vh]">
+    <table class="w-full text-sm">
+      <thead class="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+        <tr>
+          <th class="px-4 py-3 text-left">รหัส</th>
+          <th class="px-4 py-3 text-left">ชื่อรายการ</th>
+          <th class="px-4 py-3 text-right">ยอดในระบบ</th>
+          <th class="px-4 py-3 text-right">นับได้จริง</th>
+          <th class="px-4 py-3 text-right">ส่วนต่าง</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+        {% for r in rows %}
+        <tr>
+          <td class="px-4 py-2 font-mono text-xs text-slate-400 whitespace-nowrap">{{ r.item.code }}</td>
+          <td class="px-4 py-2 text-slate-700 dark:text-slate-200">{{ r.item.name }}</td>
+          <td class="px-4 py-2 text-right whitespace-nowrap" data-system="{{ r.stock }}">{{ r.stock }} <span class="text-xs text-slate-400">{{ r.item.unit }}</span></td>
+          <td class="px-4 py-2 text-right">
+            <input type="number" min="0" step="any" inputmode="decimal" data-item="{{ r.item_id }}" data-system="{{ r.stock }}"
+                   {% if not can_write %}disabled{% endif %} oninput="updateDiff(this)"
+                   class="count-input w-28 text-right border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-sm bg-white dark:bg-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          </td>
+          <td class="px-4 py-2 text-right font-semibold whitespace-nowrap diff-cell">-</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" class="px-4 py-10 text-center text-slate-400">ยังไม่มีรายการสต็อกในแผนกนี้</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% if can_write and rows %}
+<div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div class="w-full">
+      <label class="text-xs text-slate-500 block mb-1">เหตุผลการปรับยอด * (ใช้ตอนมีส่วนต่าง)</label>
+      <div class="relative">
+        <select id="cnt_reason" class="{{ tw }} appearance-none pr-8">
+          <option value="">-- เลือกเหตุผล --</option>
+          {% for val, label in adjust_reasons %}<option value="{{ val }}">{{ label }}</option>{% endfor %}
+        </select>
+        <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
+      </div>
+    </div>
+    <div class="w-full">
+      <label class="text-xs text-slate-500 block mb-1">หมายเหตุ (จำเป็นเมื่อเลือก "อื่น ๆ")</label>
+      <input id="cnt_note" type="text" class="{{ tw }}">
+    </div>
+  </div>
+  <div class="flex flex-wrap items-center gap-3 mt-4">
+    <button type="button" onclick="submitCount()" class="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg transition-colors">บันทึกผลการนับ</button>
+    <p id="cnt_msg" class="text-xs"></p>
+  </div>
+</div>
+{% elif not can_write %}
+<p class="text-xs text-slate-400">คุณดูใบนับได้อย่างเดียว — การบันทึกผลนับต้องมีสิทธิ์เขียน Inventory</p>
+{% endif %}
+{% endwith %}
+
+<script>
+function updateDiff(input) {
+  const cell = input.closest('tr').querySelector('.diff-cell');
+  if (input.value === '') { cell.textContent = '-'; cell.className = 'px-4 py-2 text-right font-semibold whitespace-nowrap diff-cell'; return; }
+  const diff = parseFloat(input.value) - parseFloat(input.dataset.system);
+  cell.textContent = (diff > 0 ? '+' : '') + (Math.round(diff * 100) / 100);
+  cell.className = 'px-4 py-2 text-right font-semibold whitespace-nowrap diff-cell ' +
+    (diff === 0 ? 'text-slate-400' : (diff > 0 ? 'text-emerald-600' : 'text-red-500'));
+}
+function submitCount() {
+  const msg = document.getElementById('cnt_msg');
+  const entries = [...document.querySelectorAll('.count-input')]
+    .filter(i => i.value !== '')
+    .map(i => ({item_id: i.dataset.item, counted: i.value}));
+  if (!entries.length) { msg.className = 'text-xs text-red-500'; msg.textContent = 'ยังไม่ได้กรอกยอดที่นับได้จริงสักรายการ'; return; }
+  fetch("{% url 'api_inventory_adjust' %}", {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token }}'},
+    body: JSON.stringify({
+      dept: '{{ dept }}',
+      reason: document.getElementById('cnt_reason').value,
+      note: document.getElementById('cnt_note').value.trim(),
+      entries: entries,
+    })
+  }).then(r => r.json()).then(data => {
+    if (data.success) { location.reload(); return; }
+    msg.className = 'text-xs text-red-500'; msg.textContent = data.error || 'เกิดข้อผิดพลาด';
+  });
+}
+lucide.createIcons();
+</script>
+{% endblock %}

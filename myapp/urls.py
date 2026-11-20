@@ -118,11 +118,13 @@ urlpatterns = [
     path('inventory/readiness/',          inventory_readiness_list, name='inventory_readiness_list'),
     path('inventory/readiness/add/',      inventory_readiness_add,  name='inventory_readiness_add'),
     path('inventory/help/',               inventory_help,           name='inventory_help'),
+    path('inventory/count/',              inventory_count,          name='inventory_count'),
 
     # ----- API (fetch + CSRF) -----
     path('api/inventory/checkout/',       api_inventory_checkout, name='api_inventory_checkout'),
     path('api/inventory/receive/',        api_inventory_receive,  name='api_inventory_receive'),
     path('api/inventory/loan/',           api_inventory_loan,     name='api_inventory_loan'),
+    path('api/inventory/adjust/',         api_inventory_adjust,   name='api_inventory_adjust'),
     path('api/inventory/add-item/',       api_inventory_add_item, name='api_inventory_add_item'),
     path('api/inventory/item/<int:pk>/edit/', api_inventory_update_item, name='api_inventory_update_item'),
     path('api/inventory/item/<int:pk>/delete/', api_inventory_delete_item, name='api_inventory_delete_item'),

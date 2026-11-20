@@ -82,7 +82,8 @@ class Command(BaseCommand):
 
         existing = {m.material_id: m for m in MaterialMaster.objects.all()}
         to_create, to_update, seen = [], [], set()
-        skipped = {'blank_id': 0, 'duplicate_in_file': 0, 'too_long': 0, 'bad_type': 0}
+        skipped = {'blank_id': 0, 'duplicate_in_file': 0, 'too_long': 0, 'bad_type': 0,
+                   'preserved_manual': 0}
 
         for _, row in df.iterrows():
             mid = cell(row, 'material_id')
@@ -115,7 +116,12 @@ class Command(BaseCommand):
             obj = existing.get(mid)
             if obj is None:
                 to_create.append(MaterialMaster(material_id=mid, **values))
+            elif obj.source == 'lamy_form':
+                # รหัสที่สร้าง/แก้ด้วยมือใน LAMY — ไม่เขียนทับ
+                skipped['preserved_manual'] += 1
             else:
+                # คงสถานะเดิม (ไม่เปิดใช้งานรหัสที่ถูกตั้ง inactive กลับมา)
+                values['status'] = obj.status
                 for k, v in values.items():
                     setattr(obj, k, v)
                 to_update.append(obj)

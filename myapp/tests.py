@@ -1197,6 +1197,19 @@ class MaterialMasterImportTests(TestCase):
         self._run(self._make_xlsx(rows))
         self.assertEqual(MaterialMaster.objects.count(), 2)
 
+    def test_reimport_keeps_inactive_status_and_manual_rows(self):
+        path = self._make_xlsx(self.ROWS)
+        self._run(path)
+        MaterialMaster.objects.filter(material_id='000123').update(status='inactive')
+        MaterialMaster.objects.filter(material_id='4000999').update(
+            source='lamy_form', short_desc='แก้ด้วยมือ')
+        out = self._run(path)
+        self.assertEqual(MaterialMaster.objects.get(material_id='000123').status, 'inactive')
+        m = MaterialMaster.objects.get(material_id='4000999')
+        self.assertEqual(m.short_desc, 'แก้ด้วยมือ')
+        self.assertEqual(m.source, 'lamy_form')
+        self.assertIn("'preserved_manual': 1", out)
+
     def test_materials_permission_and_group_exist(self):
         from django.contrib.auth.models import Group
         group = Group.objects.get(name='Materials Staff')
@@ -1223,10 +1236,11 @@ class MaterialMasterReadPagesTests(TestCase):
         for url in (reverse('material_list'), reverse('api_material_search')):
             self.assertEqual(self.client.get(url).status_code, 302)
 
-    def test_list_paginates_50(self):
+    def test_list_paginates_20(self):
         r = self.client.get(reverse('material_list'))
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(r.context['page']), 50)
+        self.assertEqual(len(r.context['page']), 20)
+        self.assertEqual(r.context['page'].paginator.num_pages, 3)
         self.assertEqual(r.context['total'], 56)
 
     def test_list_search_and_filters(self):
@@ -1450,8 +1464,18 @@ class MaterialMasterInventoryTests(TestCase):
         self._post('invstaff', 'api_inventory_add_item', {'material': self.zsp.pk})
         r = self._post('invstaff', 'api_inventory_add_item', {'material': self.zsp.pk})
         self.assertEqual(r.status_code, 400)
-        self.assertIn('ถูกใช้กับรายการคลัง', r.json()['error'])
+        self.assertIn('แผนกนี้มีรายการนี้อยู่แล้ว', r.json()['error'])
         self.assertEqual(self.InventoryItem.objects.count(), 1)
+
+    def test_same_material_other_department_adds_stock_row_not_new_item(self):
+        self._post('invstaff', 'api_inventory_add_item', {'material': self.zsp.pk, 'department': 'mill_a'})
+        r = self._post('invstaff', 'api_inventory_add_item',
+                       {'material': self.zsp.pk, 'department': 'lathe', 'initial_stock': 3, 'min_stock': 1})
+        self.assertTrue(r.json()['success'])
+        item = self.InventoryItem.objects.get()
+        self.assertEqual(sorted(item.stocks.values_list('department', flat=True)), ['lathe', 'mill_a'])
+        self.assertEqual(item.stock_in('lathe'), 3)
+        self.assertEqual(item.stock_in('mill_a'), 0)
 
     def test_inactive_or_missing_material_rejected(self):
         self.assertEqual(self._post('invstaff', 'api_inventory_add_item', {'material': self.old.pk}).status_code, 400)
@@ -1515,6 +1539,278 @@ class MaterialMasterInventoryTests(TestCase):
         self.assertEqual(a.material, self.zsp)
         self.assertIsNone(b.material)
         self.assertIn('NOPE', out.getvalue())
+
+
+class InventoryStockPerDepartmentTests(TestCase):
+    """สต็อกแยกตามแผนก — 1 รายการ หลายแผนก แต่ละแผนกถือยอดของตัวเอง"""
+
+    @classmethod
+    def setUpTestData(cls):
+        from django.contrib.auth.models import Group
+        from .models import InventoryItem, InventoryStock, InventoryTransaction
+        cls.Item, cls.Stock, cls.Tx = InventoryItem, InventoryStock, InventoryTransaction
+        cls.user = User.objects.create_user('invstaff2', password='pw', is_staff=True)
+        cls.user.groups.add(Group.objects.get(name='Inventory Staff'))
+
+    def setUp(self):
+        self.client.login(username='invstaff2', password='pw')
+        self.item = self.Item.objects.create(code='P-1', name='ตลับลูกปืน', category='spares', department='mill_a')
+
+    def _post(self, url_name, payload, args=()):
+        return self.client.post(reverse(url_name, args=args), json.dumps(payload), content_type='application/json')
+
+    def _receive(self, dept, qty):
+        r = self._post('api_inventory_receive', {'item_id': self.item.pk, 'dept': dept, 'quantity': qty, 'po_number': 'PO1'})
+        self.assertTrue(r.json()['success'], r.content)
+        return r.json()['new_stock']
+
+    def test_receive_and_issue_are_isolated_per_department(self):
+        self.assertEqual(self._receive('mill_a', 5), 5)
+        self.assertEqual(self._receive('lathe', 2), 2)  # แผนกใหม่: สร้างแถวอัตโนมัติ
+        r = self._post('api_inventory_checkout', {'item_id': self.item.pk, 'dept': 'lathe', 'quantity': 3, 'employee': 'ก', 'note': 'เปลี่ยนอะไหล่'})
+        self.assertEqual(r.status_code, 400)  # lathe มีแค่ 2 แม้รวมทุกแผนกจะมี 7
+        r = self._post('api_inventory_checkout', {'item_id': self.item.pk, 'dept': 'lathe', 'quantity': 2, 'employee': 'ก', 'note': 'เปลี่ยนอะไหล่'})
+        self.assertEqual(r.json()['new_stock'], 0)
+        self.item.refresh_from_db()
+        self.assertEqual((self.item.stock_in('mill_a'), self.item.stock_in('lathe'), self.item.stock), (5, 0, 5))
+
+    def test_low_stock_is_per_department(self):
+        self.Stock.objects.create(item=self.item, department='mill_a', stock=5, min_stock=2)
+        self.Stock.objects.create(item=self.item, department='lathe', stock=1, min_stock=2)
+        by_dept = {s.department: s.is_low_stock for s in self.item.stocks.all()}
+        self.assertEqual(by_dept, {'mill_a': False, 'lathe': True})
+        r = self.client.get(reverse('inventory_dashboard'))
+        self.assertEqual(r.context['low_stock_count'], 1)
+
+    def test_return_limited_to_that_departments_issued(self):
+        self._receive('mill_a', 5)
+        self._receive('lathe', 5)
+        self._post('api_inventory_checkout', {'item_id': self.item.pk, 'dept': 'mill_a', 'quantity': 2, 'employee': 'ก', 'note': 'เปลี่ยนอะไหล่'})
+        r = self._post('api_inventory_checkout', {'item_id': self.item.pk, 'dept': 'lathe', 'type': 'return', 'quantity': 1, 'employee': 'ก'})
+        self.assertEqual(r.status_code, 400)  # lathe ไม่เคยเบิก จึงคืนไม่ได้
+        r = self._post('api_inventory_checkout', {'item_id': self.item.pk, 'dept': 'mill_a', 'type': 'return', 'quantity': 2, 'employee': 'ก'})
+        self.assertEqual(r.json()['new_stock'], 5)
+
+    def test_loan_uses_owner_department_stock(self):
+        self._receive('mill_a', 4)
+        self._receive('lathe', 1)
+        base = {'item_id': self.item.pk, 'to_department': 'boiler_20', 'employee': 'ก'}
+        r = self._post('api_inventory_loan', {**base, 'from_department': 'lathe', 'quantity': 2})
+        self.assertEqual(r.status_code, 400)  # lathe มี 1
+        r = self._post('api_inventory_loan', {**base, 'from_department': 'mill_a', 'quantity': 3})
+        self.assertEqual(r.json()['new_stock'], 1)
+        # ยอดค้างคืนนับต่อเจ้าของ: lathe ไม่ได้ให้ยืม จึงรับคืนในนามของ lathe ไม่ได้
+        r = self._post('api_inventory_loan', {**base, 'type': 'loan_return', 'from_department': 'lathe', 'quantity': 1})
+        self.assertEqual(r.status_code, 400)
+        r = self._post('api_inventory_loan', {**base, 'type': 'loan_return', 'from_department': 'mill_a', 'quantity': 4})
+        self.assertEqual(r.status_code, 400)  # เกินที่ยืม
+        r = self._post('api_inventory_loan', {**base, 'type': 'loan_return', 'from_department': 'mill_a', 'quantity': 3})
+        self.assertEqual(r.json()['new_stock'], 4)
+
+    def test_pages_render_item_in_two_departments(self):
+        self._receive('mill_a', 5)
+        self._receive('lathe', 2)
+        r = self.client.get(reverse('inventory_list'))
+        self.assertEqual(len(r.context['items']), 2)  # 1 รายการ × 2 แผนก = 2 แถว
+        self.assertEqual({row.department: row.stock for row in r.context['items']}, {'mill_a': 5, 'lathe': 2})
+        self.assertEqual(len(self.client.get(reverse('inventory_list'), {'dept': 'lathe'}).context['items']), 1)
+        self.assertEqual(len(self.client.get(reverse('inventory_list'), {'status': 'out'}).context['items']), 0)
+        r = self.client.get(reverse('inventory_stock_card', args=[self.item.pk]))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(r.context['stocks']), 2)
+        self.assertContains(r, 'ยอดรวมทุกแผนก')
+        self.assertEqual(self.client.get(reverse('inventory_dept_detail', args=['lathe'])).status_code, 200)
+        self.assertEqual(self.client.get(reverse('inventory_dept_summary')).status_code, 200)
+
+    def test_update_item_sets_min_max_for_one_department_only(self):
+        self._receive('mill_a', 5)
+        self._receive('lathe', 2)
+        r = self._post('api_inventory_update_item', {'name': 'ตลับลูกปืน', 'code': 'P-1', 'dept': 'lathe',
+                                                    'min_stock': 4, 'max_stock': 9, 'location': 'B2'}, args=[self.item.pk])
+        self.assertTrue(r.json()['success'], r.content)
+        lathe, mill = self.item.stocks.get(department='lathe'), self.item.stocks.get(department='mill_a')
+        self.assertEqual((lathe.min_stock, lathe.max_stock, lathe.location), (4, 9, 'B2'))
+        self.assertEqual((mill.min_stock, mill.location), (0, ''))
+        self.assertTrue(lathe.is_low_stock)  # 2 <= 4
+
+    # ---------- เบิกต้องมีเครื่องจักรหรือเหตุผล ----------
+    def test_issue_requires_equipment_or_reason(self):
+        self._receive('mill_a', 5)
+        base = {'item_id': self.item.pk, 'dept': 'mill_a', 'quantity': 1, 'employee': 'ก'}
+        r = self._post('api_inventory_checkout', base)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('เครื่องจักร', r.json()['error'])
+        self.assertEqual(self._post('api_inventory_checkout', {**base, 'note': '   '}).status_code, 400)
+        self.assertTrue(self._post('api_inventory_checkout', {**base, 'note': 'เครื่องยังไม่อยู่ในระบบ'}).json()['success'])
+        from .models import Equipment
+        Equipment.objects.create(equipment_id='P-901', name='ปั๊มทดสอบ')
+        self.assertTrue(self._post('api_inventory_checkout', {**base, 'equipment_id': 'P-901'}).json()['success'])
+        self.assertEqual(self.item.stock_in('mill_a'), 3)
+
+    def test_return_does_not_require_reason(self):
+        self._receive('mill_a', 5)
+        self._post('api_inventory_checkout', {'item_id': self.item.pk, 'dept': 'mill_a', 'quantity': 2, 'employee': 'ก', 'note': 'x'})
+        r = self._post('api_inventory_checkout', {'item_id': self.item.pk, 'dept': 'mill_a', 'type': 'return', 'quantity': 1, 'employee': 'ก'})
+        self.assertTrue(r.json()['success'])
+
+    # ---------- นับ/ปรับยอด ----------
+    def _adjust(self, dept, counted, reason='count_diff', note='', item=None):
+        return self._post('api_inventory_adjust', {
+            'dept': dept, 'reason': reason, 'note': note,
+            'entries': [{'item_id': (item or self.item).pk, 'counted': counted}]})
+
+    def test_adjust_up_down_and_match(self):
+        self._receive('mill_a', 5)
+        self._receive('lathe', 2)
+        r = self._adjust('mill_a', 3)
+        self.assertEqual((r.json()['adjusted'], r.json()['matched']), (1, 0))
+        tx = self.Tx.objects.filter(tx_type='adjust').get()
+        self.assertEqual((tx.quantity, tx.qty_before, tx.reason, tx.signed_quantity), (-2, 5, 'count_diff', -2))
+        self.assertEqual((self.item.stock_in('mill_a'), self.item.stock_in('lathe')), (3, 2))  # แผนกอื่นไม่กระทบ
+        self.assertEqual(self._adjust('mill_a', 7).json()['adjusted'], 1)
+        r = self._adjust('mill_a', 7)  # ตรงกับระบบ ไม่สร้างรายการ
+        self.assertEqual((r.json()['adjusted'], r.json()['matched']), (0, 1))
+        self.assertEqual(self.Tx.objects.filter(tx_type='adjust').count(), 2)
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.stock, 9)  # 7 + 2
+
+    def test_adjust_needs_reason_and_note_for_other(self):
+        self._receive('mill_a', 5)
+        r = self._adjust('mill_a', 4, reason='')
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self._adjust('mill_a', 4, reason='other').status_code, 400)
+        self.assertEqual(self._adjust('mill_a', 4, reason='bogus').status_code, 400)
+        self.assertEqual(self._adjust('mill_a', -1).status_code, 400)
+        self.assertEqual(self.item.stock_in('mill_a'), 5)  # ไม่มีอะไรถูกบันทึก
+        self.assertTrue(self._adjust('mill_a', 4, reason='other', note='ของแตกระหว่างขนย้าย').json()['success'])
+
+    def test_adjust_is_all_or_nothing(self):
+        other = self.Item.objects.create(code='P-2', name='สายพาน', category='spares', department='mill_a')
+        self.Tx.objects.create(item=other, tx_type='receive', quantity=4, department='mill_a')
+        self._receive('mill_a', 5)
+        r = self._post('api_inventory_adjust', {'dept': 'mill_a', 'reason': '', 'entries': [
+            {'item_id': self.item.pk, 'counted': 5},      # ตรง
+            {'item_id': other.pk, 'counted': 1}]})        # มีส่วนต่างแต่ไม่มีเหตุผล
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(other.stock_in('mill_a'), 4)
+        self.assertFalse(self.Tx.objects.filter(tx_type='adjust').exists())
+
+    def test_adjust_requires_inventory_permission(self):
+        self._receive('mill_a', 5)
+        User.objects.create_user('nogroup', password='pw', is_staff=True)
+        self.client.login(username='nogroup', password='pw')
+        self.assertEqual(self._adjust('mill_a', 1).status_code, 403)
+        self.assertEqual(self.item.stock_in('mill_a'), 5)
+
+    def test_count_page_and_adjust_display(self):
+        self._receive('mill_a', 5)
+        self._receive('lathe', 2)
+        r = self.client.get(reverse('inventory_count'), {'dept': 'lathe'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([row.department for row in r.context['rows']], ['lathe'])
+        self._adjust('lathe', 1)
+        tx = self.Tx.objects.filter(tx_type='adjust').get()
+        self.assertEqual(tx.signed_quantity, -1)
+        card = self.client.get(reverse('inventory_stock_card', args=[self.item.pk]))
+        self.assertContains(card, 'นับสต็อกพบส่วนต่าง')
+        self.assertContains(card, 'ระบบ 2 → นับได้ 1')
+        self.assertContains(self.client.get(reverse('inventory_tx_list')), '-1')
+
+    # ---------- ยืมข้ามแผนก: ยอดอยู่ที่ผู้ยืม ----------
+    def test_stock_card_shows_quantity_on_loan(self):
+        self._receive('mill_a', 5)
+        base = {'item_id': self.item.pk, 'from_department': 'mill_a', 'to_department': 'lathe', 'employee': 'ก'}
+        self._post('api_inventory_loan', {**base, 'quantity': 3})
+        r = self.client.get(reverse('inventory_stock_card', args=[self.item.pk]))
+        self.assertEqual(r.context['loaned_total'], 3)
+        self.assertContains(r, 'ถูกยืมอยู่ 3')
+        self._post('api_inventory_loan', {**base, 'type': 'loan_return', 'quantity': 3})
+        self.assertEqual(self.client.get(reverse('inventory_stock_card', args=[self.item.pk])).context['loaned_total'], 0)
+
+    # ---------- เครื่องมือแยกจากสมุดสต็อก ----------
+    def _tool_setup(self):
+        from django.contrib.auth.models import Group
+        from .models import ToolUnit
+        tool_user = User.objects.create_user('toolstaff2', password='pw', is_staff=True)
+        tool_user.groups.add(Group.objects.get(name='Tools Staff'))
+        tool = self.Item.objects.create(code='T-1', name='ประแจ', category='tools', department='maintenance')
+        unit = ToolUnit.objects.create(item=tool, unit_code='T-1-001', department='maintenance')
+        return tool, unit, tool_user
+
+    def test_tool_checkout_return_do_not_touch_inventory_ledger(self):
+        tool, unit, tool_user = self._tool_setup()
+        self.client.login(username='toolstaff2', password='pw')
+        r = self._post('api_tools_checkout', {'tool_unit_id': unit.pk, 'borrower': 'สมชาย', 'department': 'lathe',
+                                              'checkout_date': '2026-11-16'})
+        self.assertTrue(r.json()['success'], r.content)
+        unit.refresh_from_db()
+        self.assertEqual(unit.status, 'checked_out')
+        self.assertEqual(unit.checkouts.get().department, 'lathe')
+        r = self._post('api_tools_return', {'tool_unit_id': unit.pk})
+        self.assertTrue(r.json()['success'], r.content)
+        unit.refresh_from_db()
+        self.assertEqual(unit.status, 'available')
+        self.assertFalse(self.Tx.objects.filter(item=tool).exists())
+        self.assertFalse(self.Stock.objects.filter(item=tool).exists())
+
+    def test_tool_type_add_creates_no_stock_row(self):
+        from django.contrib.auth.models import Group
+        tool_user = User.objects.create_user('toolstaff3', password='pw', is_staff=True)
+        tool_user.groups.add(Group.objects.get(name='Tools Staff'))
+        self.client.login(username='toolstaff3', password='pw')
+        r = self._post('api_tools_type_add', {'code': 'T-9', 'name': 'คีม', 'department': 'lathe'})
+        self.assertTrue(r.json()['success'], r.content)
+        self.assertFalse(self.Stock.objects.filter(item__code='T-9').exists())
+
+    def test_inventory_apis_reject_tools(self):
+        tool, unit, _ = self._tool_setup()
+        for url_name, payload in [
+            ('api_inventory_checkout', {'quantity': 1, 'employee': 'ก', 'note': 'x', 'dept': 'maintenance'}),
+            ('api_inventory_receive', {'quantity': 1, 'po_number': 'PO', 'dept': 'maintenance'}),
+            ('api_inventory_loan', {'quantity': 1, 'employee': 'ก', 'to_department': 'lathe'}),
+        ]:
+            r = self._post(url_name, {'item_id': tool.pk, **payload})
+            self.assertEqual(r.status_code, 400, url_name)
+            self.assertIn('เครื่องมือ', r.json()['error'])
+        r = self._post('api_inventory_adjust', {'dept': 'maintenance', 'reason': 'lost',
+                                                'entries': [{'item_id': tool.pk, 'counted': 0}]})
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(self.Tx.objects.filter(item=tool).exists())
+
+    def test_cannot_move_item_in_or_out_of_tools_category(self):
+        tool, unit, _ = self._tool_setup()
+        r = self._post('api_inventory_update_item', {'name': 'ประแจ', 'code': 'T-1', 'category': 'spares'}, args=[tool.pk])
+        self.assertEqual(r.status_code, 400)
+        r = self._post('api_inventory_update_item', {'name': 'x', 'code': 'P-1', 'category': 'tools'}, args=[self.item.pk])
+        self.assertEqual(r.status_code, 400)
+
+    def test_legacy_tool_transactions_are_kept_but_hidden_from_inventory(self):
+        tool, unit, _ = self._tool_setup()
+        self.Tx.objects.create(item=tool, tx_type='issue', quantity=1, department='lathe', tool_unit=unit)
+        self.assertEqual(self.Stock.objects.filter(item=tool).count(), 0)  # tx เก่าไม่แตะยอดแล้ว
+        self.assertEqual(self.Tx.objects.filter(item=tool).count(), 1)     # ประวัติยังอยู่
+        self._receive('mill_a', 2)
+        r = self.client.get(reverse('inventory_dashboard'))
+        self.assertEqual(r.context['tx_total'], 1)
+        self.assertTrue(all(tx.item.category != 'tools' for tx in r.context['recent_txs']))
+        r = self.client.get(reverse('inventory_tx_list'))
+        self.assertEqual([tx.item.code for tx in r.context['transactions']], ['P-1'])
+        r = self.client.get(reverse('inventory_dept_detail', args=['lathe']))
+        self.assertEqual(r.context['issued'], 0)
+        r = self.client.get(reverse('inventory_stock_card', args=[tool.pk]))
+        self.assertRedirects(r, reverse('tools_type_detail', args=[tool.pk]), fetch_redirect_response=False)
+
+    def test_backfill_migration_creates_one_row_per_item(self):
+        import importlib
+        from django.apps import apps as django_apps
+        legacy = self.Item.objects.create(code='L-1', name='เดิม', department='lathe', stock=7,
+                                          min_stock=2, max_stock=9, location='A1')
+        self.Stock.objects.filter(item=legacy).delete()
+        mod = importlib.import_module('myapp.migrations.0116_backfill_inventorystock')
+        mod.backfill_inventory_stock(django_apps, None)
+        row = self.Stock.objects.get(item=legacy)
+        self.assertEqual((row.department, row.stock, row.min_stock, row.max_stock, row.location),
+                         ('lathe', 7, 2, 9, 'A1'))
 
 
 class SidebarStockGroupTests(TestCase):
