@@ -461,3 +461,62 @@ class GearTrialRunAdmin(admin.ModelAdmin):
     search_fields = ['equipment__equipment_id', 'equipment__name', 'department', 'work_order_no']
     raw_id_fields = ['equipment']
     ordering = ['-test_date', '-id']
+
+
+# ===== Tractor — แทรกเตอร์ดันเชื้อเพลิง =====
+
+@admin.register(TractorUnit)
+class TractorUnitAdmin(admin.ModelAdmin):
+    list_display = ['number', 'contractor', 'is_active']
+    list_filter = ['is_active']
+    list_editable = ['is_active']
+    ordering = ['number']
+
+    def has_delete_permission(self, request, obj=None):
+        # ลบรถไม่ได้ (บันทึกอ้างอิงด้วย PROTECT) — ให้ปิด "ใช้งานอยู่" แทน
+        return False
+
+
+class _TractorLogAdmin(admin.ModelAdmin):
+    list_filter = ['date', 'unit']
+    readonly_fields = ['created_by', 'created_at', 'updated_at']
+    ordering = ['-date', '-id']
+    date_hierarchy = 'date'
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def save_model(self, request, obj, form, change):
+        if not change and not obj.created_by_id:
+            obj.created_by = request.user
+        super().save_model(request, obj, form, change)
+
+
+@admin.register(TractorWorkStart)
+class TractorWorkStartAdmin(_TractorLogAdmin):
+    list_display = ['date', 'unit', 'shift', 'driver_name', 'start_time', 'start_meter', 'created_by']
+    search_fields = ['driver_name']
+
+
+@admin.register(TractorWorkEnd)
+class TractorWorkEndAdmin(_TractorLogAdmin):
+    list_display = ['date', 'unit', 'shift', 'driver_name', 'end_time', 'engine_hours', 'maintenance_hours', 'net_hours', 'created_by']
+    search_fields = ['driver_name']
+
+
+@admin.register(TractorShiftSwap)
+class TractorShiftSwapAdmin(_TractorLogAdmin):
+    list_display = ['date', 'unit', 'replaced_unit', 'shift', 'driver_name', 'swap_time', 'created_by']
+    search_fields = ['driver_name']
+
+
+@admin.register(TractorRefuel)
+class TractorRefuelAdmin(_TractorLogAdmin):
+    list_display = ['date', 'time', 'unit', 'fueler_name', 'period', 'liters', 'created_by']
+    search_fields = ['fueler_name']
+
+
+@admin.register(TractorCleaning)
+class TractorCleaningAdmin(_TractorLogAdmin):
+    list_display = ['date', 'time', 'unit', 'shift', 'driver_name', 'is_ready', 'return_time', 'created_by']
+    search_fields = ['driver_name']

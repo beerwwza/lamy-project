@@ -7,7 +7,7 @@
   <p class="text-slate-500 dark:text-slate-400 mb-6">
     บัญชีของคุณไม่มีสิทธิ์ทำรายการนี้ กรุณาติดต่อผู้ดูแลระบบหากคิดว่าเป็นข้อผิดพลาด
   </p>
-  <a href="{% url 'dashboard' %}" class="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium">
+  <a href="{% if is_tractor_external %}{% url 'tractor_home' %}{% else %}{% url 'dashboard' %}{% endif %}" class="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium">
     กลับหน้าหลัก
   </a>
 </div>

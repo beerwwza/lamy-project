@@ -7,6 +7,7 @@ from PIL import Image
 from django import forms
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import UploadedFile
+from django.db.models import Q
 from django.forms import inlineformset_factory
 from .models import employee  # เรียกใช้ Model ที่เราสร้างไว้
 from .models import BoilerOperationLog, ChengchenLog, TakumaLog, YoshimineLog, Banpong1Log,  Banpong2Log, MaintenanceLog, KPIMetric, RepairDocument
@@ -23,6 +24,8 @@ from .models import (
 from .models import MachineTask, MachineTaskVibration
 from .models import WaterCIPTest, WaterCIPPhReading, SteamLeakTest, SteamLeakCheckItem
 from .models import FlushingTest, FlushingRound
+from .models import (TractorUnit, TractorWorkStart, TractorWorkEnd, TractorShiftSwap,
+                     TractorRefuel, TractorCleaning, TRACTOR_CLEANING_CHECKS)
 from .models import Vehicle, VehicleBooking
 from .models import ElectricityMeter, ElectricityReading
 from .models import ProcessCategory
@@ -1713,3 +1716,203 @@ class GearTrialRunForm(forms.ModelForm):
                     self.add_error(name, 'จำเป็นต้องกรอกก่อนปิดใบเป็น "เสร็จสิ้น"')
         return cleaned
 
+
+
+# ==========================================
+# 10. Tractor Module — แทรกเตอร์ดันเชื้อเพลิง (ฟอร์มกรอกจากมือถือเป็นหลัก)
+# ==========================================
+
+# p-3 + text-base (16px) — ช่องใหญ่พอแตะด้วยนิ้ว และไม่ให้ iOS ซูมหน้าจอเมื่อโฟกัสช่องกรอก
+_TW_TRACTOR = ('w-full p-3 border border-slate-300 rounded-lg text-base '
+               'focus:ring-2 focus:ring-indigo-500 dark:bg-slate-800 dark:border-slate-700 dark:text-white')
+_TW_TRACTOR_SELECT = _TW_TRACTOR + ' appearance-none pr-8'
+
+TRACTOR_MAX_SHIFT_HOURS = Decimal('24')
+TRACTOR_MAX_REFUEL_LITERS = Decimal('500')   # เพดานต่อครั้ง กันกรอกผิดหลัก (ปรับได้ตามขนาดถังจริง)
+TRACTOR_HOURS_TOLERANCE = Decimal('0.1')
+
+
+def _tractor_text(placeholder=''):
+    return forms.TextInput(attrs={'class': _TW_TRACTOR, 'placeholder': placeholder, 'autocomplete': 'off'})
+
+
+def _tractor_decimal(step='0.1', placeholder=''):
+    return forms.NumberInput(attrs={'class': _TW_TRACTOR, 'step': step, 'min': '0',
+                                    'inputmode': 'decimal', 'placeholder': placeholder})
+
+
+class _TractorFormBase(forms.ModelForm):
+    """ฐานของฟอร์มแทรกเตอร์: วันที่ห้ามเป็นอนาคต, กันบันทึกซ้ำ, ตัวเลขห้ามติดลบ"""
+    dup_fields = ()          # ฟิลด์ที่ถ้าซ้ำกันทั้งชุดถือว่าบันทึกซ้ำ
+    nonneg_fields = ()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for name in ('unit', 'replaced_unit'):
+            if name in self.fields:
+                qs = TractorUnit.objects.filter(is_active=True)
+                current = getattr(self.instance, f'{name}_id', None)
+                if current:
+                    qs = TractorUnit.objects.filter(Q(is_active=True) | Q(pk=current))
+                self.fields[name].queryset = qs.order_by('number')
+                self.fields[name].empty_label = '— เลือกเบอร์ —'
+        # RadioSelect ของ field ที่มี choices จะมีตัวเลือกว่าง "---------" ให้ตัดออก
+        for name in ('shift', 'period'):
+            if name in self.fields:
+                self.fields[name].choices = [c for c in self.fields[name].choices if c[0] != '']
+
+    def clean_date(self):
+        from django.utils import timezone
+        value = self.cleaned_data.get('date')
+        if value and value > timezone.localdate():
+            raise forms.ValidationError('วันที่ต้องไม่เป็นวันในอนาคต')
+        return value
+
+    def clean(self):
+        cleaned = super().clean()
+        for name in self.nonneg_fields:
+            value = cleaned.get(name)
+            if value is not None and value < 0:
+                self.add_error(name, 'ต้องไม่เป็นค่าติดลบ')
+        if self.dup_fields and not self.errors:
+            lookup = {f: cleaned.get(f) for f in self.dup_fields}
+            if all(v is not None for v in lookup.values()):
+                dup = self._meta.model.objects.filter(**lookup)
+                if self.instance.pk:
+                    dup = dup.exclude(pk=self.instance.pk)
+                if dup.exists():
+                    raise forms.ValidationError('มีรายการนี้ถูกบันทึกไว้แล้ว (รถ วันที่ กะ และเวลาเดียวกัน) กรุณาตรวจสอบประวัติก่อนบันทึกซ้ำ')
+        return cleaned
+
+
+class TractorWorkStartForm(_TractorFormBase):
+    dup_fields = ('unit', 'date', 'shift', 'start_time')
+    nonneg_fields = ('start_meter',)
+
+    class Meta:
+        model = TractorWorkStart
+        fields = ['date', 'unit', 'driver_name', 'start_time', 'shift', 'start_meter']
+        widgets = {
+            'date': forms.DateInput(attrs={'type': 'date', 'class': _TW_TRACTOR}),
+            'unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
+            'driver_name': _tractor_text('ชื่อ-นามสกุลจริง'),
+            'start_time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            'shift': forms.RadioSelect(),
+            'start_meter': _tractor_decimal(placeholder='เช่น 12345.6'),
+        }
+
+
+class TractorWorkEndForm(_TractorFormBase):
+    dup_fields = ('unit', 'date', 'shift', 'end_time')
+    nonneg_fields = ('end_meter',)
+
+    class Meta:
+        model = TractorWorkEnd
+        fields = ['date', 'unit', 'driver_name', 'end_time', 'shift', 'end_meter',
+                  'engine_hours', 'maintenance_hours', 'net_hours']
+        widgets = {
+            'date': forms.DateInput(attrs={'type': 'date', 'class': _TW_TRACTOR}),
+            'unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
+            'driver_name': _tractor_text('ชื่อ-นามสกุลจริง'),
+            'end_time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            'shift': forms.RadioSelect(),
+            'end_meter': _tractor_decimal(placeholder='เช่น 12357.2'),
+            'engine_hours': _tractor_decimal('0.01', 'เช่น 11.5'),
+            'maintenance_hours': _tractor_decimal('0.01', 'ไม่มีให้ใส่ 0'),
+            'net_hours': _tractor_decimal('0.01', 'เว้นว่าง = คำนวณให้อัตโนมัติ'),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for name in ('end_meter', 'engine_hours', 'maintenance_hours'):
+            self.fields[name].required = True
+
+    def clean(self):
+        cleaned = super().clean()
+        engine = cleaned.get('engine_hours')
+        maint = cleaned.get('maintenance_hours')
+        net = cleaned.get('net_hours')
+        for name in ('engine_hours', 'maintenance_hours', 'net_hours'):
+            value = cleaned.get(name)
+            if value is not None and (value < 0 or value > TRACTOR_MAX_SHIFT_HOURS):
+                self.add_error(name, 'ชั่วโมงต้องอยู่ระหว่าง 0 ถึง 24')
+        if self.errors:
+            return cleaned
+        if engine is not None and maint is not None:
+            if maint > engine:
+                self.add_error('maintenance_hours', 'ชั่วโมงบำรุงรักษาต้องไม่มากกว่าชั่วโมงทำงานจากมิเตอร์รถ')
+            elif net is None:
+                cleaned['net_hours'] = engine - maint
+            elif abs(net - (engine - maint)) > TRACTOR_HOURS_TOLERANCE:
+                self.add_error('net_hours', f'ควรเท่ากับชั่วโมงจากมิเตอร์ − ชั่วโมงบำรุงรักษา = {engine - maint}')
+        return cleaned
+
+
+class TractorShiftSwapForm(_TractorFormBase):
+    dup_fields = ('unit', 'replaced_unit', 'date', 'swap_time')
+
+    class Meta:
+        model = TractorShiftSwap
+        fields = ['date', 'unit', 'replaced_unit', 'driver_name', 'shift', 'swap_time']
+        widgets = {
+            'date': forms.DateInput(attrs={'type': 'date', 'class': _TW_TRACTOR}),
+            'unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
+            'replaced_unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
+            'driver_name': _tractor_text('ชื่อ-นามสกุลจริง'),
+            'shift': forms.RadioSelect(),
+            'swap_time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+        }
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get('unit') and cleaned.get('unit') == cleaned.get('replaced_unit'):
+            self.add_error('replaced_unit', 'คันใหม่กับคันที่ไปแทนต้องเป็นคนละเบอร์กัน')
+        return cleaned
+
+
+class TractorRefuelForm(_TractorFormBase):
+    dup_fields = ('unit', 'date', 'time')
+
+    class Meta:
+        model = TractorRefuel
+        fields = ['date', 'time', 'unit', 'fueler_name', 'period', 'liters']
+        widgets = {
+            'date': forms.DateInput(attrs={'type': 'date', 'class': _TW_TRACTOR}),
+            'time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            'unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
+            'fueler_name': _tractor_text('ชื่อพนักงานเติมน้ำมัน'),
+            'period': forms.RadioSelect(),
+            'liters': _tractor_decimal('0.01', 'จำนวนลิตร'),
+        }
+
+    def clean_liters(self):
+        value = self.cleaned_data.get('liters')
+        if value is not None and not (0 < value <= TRACTOR_MAX_REFUEL_LITERS):
+            raise forms.ValidationError(f'จำนวนลิตรต้องมากกว่า 0 และไม่เกิน {TRACTOR_MAX_REFUEL_LITERS} ลิตรต่อครั้ง')
+        return value
+
+
+class TractorCleaningForm(_TractorFormBase):
+    dup_fields = ('unit', 'date', 'shift', 'time')
+
+    class Meta:
+        model = TractorCleaning
+        fields = (['date', 'unit', 'driver_name', 'time', 'shift']
+                  + [f for f, _ in TRACTOR_CLEANING_CHECKS]
+                  + ['is_ready', 'return_time'])
+        widgets = {
+            'date': forms.DateInput(attrs={'type': 'date', 'class': _TW_TRACTOR}),
+            'unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
+            'driver_name': _tractor_text('ชื่อ-นามสกุลจริง'),
+            'time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            'shift': forms.RadioSelect(),
+            'is_ready': forms.RadioSelect(),
+            'return_time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            **{f: forms.CheckboxInput(attrs={'class': 'w-6 h-6 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500'})
+               for f, _ in TRACTOR_CLEANING_CHECKS},
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['is_ready'].choices = [c for c in self.fields['is_ready'].choices if c[0] != '']
+        self.fields['is_ready'].required = True

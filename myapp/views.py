@@ -1075,6 +1075,9 @@ def user_login(request):
 
         if user is not None:
             login(request, user)
+            from .middleware import is_tractor_external
+            if is_tractor_external(user):
+                return redirect('tractor_home')
             return redirect('dashboard')
         elif User.objects.filter(username=username, is_active=False).exists():
             messages.error(request, 'บัญชีของคุณยังไม่ได้รับการอนุมัติ กรุณาติดต่อผู้ดูแลระบบ')
@@ -8466,3 +8469,372 @@ def gear_trial_run_delete(request, trial_id):
     trial.delete()
     messages.success(request, f'ลบใบตรวจสอบ Gear Box {label} เรียบร้อย')
     return redirect('gear_trial_run_list')
+
+
+# ==========================================
+# 10. Tractor Module — แทรกเตอร์ดันเชื้อเพลิง
+# ==========================================
+from .forms import (TractorWorkStartForm, TractorWorkEndForm, TractorShiftSwapForm,
+                    TractorRefuelForm, TractorCleaningForm)
+
+
+def tractor_required(view_func):
+    """เพิ่ม/แก้ไขข้อมูลแทรกเตอร์ — ต้องมี write_tractor (หรือ superuser)
+       ไม่บังคับ is_staff เพราะผู้ใช้ภายนอกไม่ใช่ staff (ต่างจาก module_required)"""
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        user = request.user
+        if not (user.is_superuser or user.has_perm('myapp.write_tractor')):
+            raise PermissionDenied
+        return view_func(request, *args, **kwargs)
+    return _wrapped
+
+
+def _t_time(v):
+    return v.strftime('%H:%M') if v else ''
+
+
+def _t_num(v):
+    return '' if v is None else float(v)
+
+
+def _t_date(v):
+    return v.strftime('%d/%m/%Y')
+
+
+# ลำดับ/ชื่อ/คอลัมน์ของบันทึกแต่ละประเภท — ใช้ร่วมกันทั้งหน้ากรอก ประวัติ และ Excel
+TRACTOR_KINDS = {
+    'start': {
+        'model': TractorWorkStart, 'form': TractorWorkStartForm, 'title': 'เริ่มทำงาน', 'icon': 'play-circle',
+        'desc': 'ลงข้อมูลตอนเริ่มทำงานใหม่หรือขึ้นทำงานทดแทนคันอื่น', 'time_field': 'start_time',
+        'columns': [
+            ('วันที่', lambda o: _t_date(o.date)), ('เบอร์', lambda o: str(o.unit)),
+            ('กะ', lambda o: o.get_shift_display()), ('คนขับ', lambda o: o.driver_name),
+            ('เวลาเริ่ม', lambda o: _t_time(o.start_time)), ('มิเตอร์เริ่ม', lambda o: _t_num(o.start_meter)),
+        ],
+    },
+    'end': {
+        'model': TractorWorkEnd, 'form': TractorWorkEndForm, 'title': 'เลิกทำงาน', 'icon': 'stop-circle',
+        'desc': 'ลงข้อมูลตอนเลิกทำงานหรือลงก่อนเวลา', 'time_field': 'end_time',
+        'columns': [
+            ('วันที่', lambda o: _t_date(o.date)), ('เบอร์', lambda o: str(o.unit)),
+            ('กะ', lambda o: o.get_shift_display()), ('คนขับ', lambda o: o.driver_name),
+            ('เวลาเลิก', lambda o: _t_time(o.end_time)), ('มิเตอร์เลิก', lambda o: _t_num(o.end_meter)),
+            ('ชม.จากมิเตอร์', lambda o: _t_num(o.engine_hours)), ('ชม.บำรุงรักษา', lambda o: _t_num(o.maintenance_hours)),
+            ('ชม.สุทธิ', lambda o: _t_num(o.net_hours)),
+        ],
+    },
+    'swap': {
+        'model': TractorShiftSwap, 'form': TractorShiftSwapForm, 'title': 'ขึ้นสลับทำงาน', 'icon': 'repeat',
+        'desc': 'ลงข้อมูลตอนสลับ / เปลี่ยนรถที่ทำงาน', 'time_field': 'swap_time',
+        'columns': [
+            ('วันที่', lambda o: _t_date(o.date)), ('คันใหม่', lambda o: str(o.unit)),
+            ('ไปแทนคัน', lambda o: str(o.replaced_unit)), ('กะ', lambda o: o.get_shift_display()),
+            ('คนขับ', lambda o: o.driver_name), ('เวลา', lambda o: _t_time(o.swap_time)),
+        ],
+    },
+    'refuel': {
+        'model': TractorRefuel, 'form': TractorRefuelForm, 'title': 'เติมน้ำมัน', 'icon': 'fuel',
+        'desc': 'ลงข้อมูลตอนนำรถไปเติมน้ำมัน', 'time_field': 'time',
+        'columns': [
+            ('วันที่', lambda o: _t_date(o.date)), ('เวลา', lambda o: _t_time(o.time)),
+            ('เบอร์', lambda o: str(o.unit)), ('ผู้เติม', lambda o: o.fueler_name),
+            ('ช่วง', lambda o: o.get_period_display()), ('ลิตร', lambda o: _t_num(o.liters)),
+        ],
+    },
+    'cleaning': {
+        'model': TractorCleaning, 'form': TractorCleaningForm, 'title': 'ทำความสะอาด/เช็คความพร้อม', 'icon': 'spray-can',
+        'desc': 'ลงข้อมูลตอนเป่าทำความสะอาดรถตามรอบการทำงาน', 'time_field': 'time',
+        'columns': [
+            ('วันที่', lambda o: _t_date(o.date)), ('เวลาลงมา', lambda o: _t_time(o.time)),
+            ('เบอร์', lambda o: str(o.unit)), ('กะ', lambda o: o.get_shift_display()),
+            ('คนขับ', lambda o: o.driver_name),
+            ('เช็กลิสต์', lambda o: f'{o.checks_done()}/{len(TRACTOR_CLEANING_CHECKS)}'),
+            ('ความพร้อม', lambda o: 'พร้อม' if o.is_ready else 'ไม่พร้อม'),
+            ('เวลาขึ้นกลับ', lambda o: _t_time(o.return_time)),
+        ],
+    },
+}
+
+
+def _can_edit_tractor_entry(user, obj):
+    """superuser แก้ได้เสมอ; คนอื่นแก้ได้เฉพาะรายการของตัวเองภายใน TRACTOR_EDIT_WINDOW_HOURS ชม.หลังบันทึก"""
+    if user.is_superuser:
+        return True
+    if obj.created_by_id != user.id:
+        return False
+    return timezone.now() - obj.created_at < timedelta(hours=TRACTOR_EDIT_WINDOW_HOURS)
+
+
+def _tractor_default_shift_and_date():
+    """เดากะจากเวลาปัจจุบัน (เวลาไทย); กะดึกหลังเที่ยงคืนยังนับเป็นวันที่เริ่มกะ (เมื่อวาน)"""
+    now = timezone.localtime()
+    if 6 <= now.hour < 18:
+        return 'day', now.date()
+    if now.hour < 6:
+        return 'night', now.date() - timedelta(days=1)
+    return 'night', now.date()
+
+
+def _tractor_initial(request, cfg):
+    shift, shift_date = _tractor_default_shift_and_date()
+    now_t = timezone.localtime().time().replace(second=0, microsecond=0)
+    initial = {'date': shift_date if cfg['model'] is not TractorRefuel else timezone.localdate(),
+               cfg['time_field']: now_t}
+    if cfg['model'] is not TractorRefuel:
+        initial['shift'] = shift
+    name = request.user.get_full_name() or request.user.username
+    initial['fueler_name' if cfg['model'] is TractorRefuel else 'driver_name'] = name
+    if cfg['model'] is TractorRefuel:
+        initial['period'] = 'morning' if timezone.localtime().hour < 12 else 'evening'
+    return initial
+
+
+@login_required
+@tractor_required
+def tractor_home(request):
+    cutoff = timezone.now() - timedelta(hours=TRACTOR_EDIT_WINDOW_HOURS)
+    recent = []
+    for key, cfg in TRACTOR_KINDS.items():
+        for obj in cfg['model'].objects.filter(created_by=request.user, created_at__gte=cutoff).select_related('unit'):
+            recent.append({'kind': key, 'title': cfg['title'], 'obj': obj, 'created_at': obj.created_at})
+    recent.sort(key=lambda r: r['created_at'], reverse=True)
+    return render(request, 'myapp/tractor_home.html', {
+        'kinds': [(k, c) for k, c in TRACTOR_KINDS.items()],
+        'recent': recent[:10],
+        'edit_window_hours': TRACTOR_EDIT_WINDOW_HOURS,
+    })
+
+
+@login_required
+@tractor_required
+def tractor_add(request, kind):
+    cfg = TRACTOR_KINDS.get(kind)
+    if not cfg:
+        raise Http404
+    if request.method == 'POST':
+        form = cfg['form'](request.POST)
+        if form.is_valid():
+            obj = form.save(commit=False)
+            obj.created_by = request.user
+            obj.save()
+            messages.success(request, f'บันทึก "{cfg["title"]}" เรียบร้อยแล้ว')
+            return redirect('tractor_home')
+    else:
+        form = cfg['form'](initial=_tractor_initial(request, cfg))
+    return render(request, 'myapp/tractor_form.html', {
+        'form': form, 'kind': kind, 'cfg': cfg, 'is_edit': False,
+        'cleaning_checks': [f for f, _ in TRACTOR_CLEANING_CHECKS] if kind == 'cleaning' else [],
+    })
+
+
+@login_required
+@tractor_required
+def tractor_edit(request, kind, pk):
+    cfg = TRACTOR_KINDS.get(kind)
+    if not cfg:
+        raise Http404
+    obj = get_object_or_404(cfg['model'], pk=pk)
+    if not _can_edit_tractor_entry(request.user, obj):
+        raise PermissionDenied
+    if request.method == 'POST':
+        form = cfg['form'](request.POST, instance=obj)
+        if form.is_valid():
+            form.save()
+            messages.success(request, f'แก้ไข "{cfg["title"]}" เรียบร้อยแล้ว')
+            return redirect(f"{reverse('tractor_list')}?kind={kind}")
+    else:
+        form = cfg['form'](instance=obj)
+    return render(request, 'myapp/tractor_form.html', {
+        'form': form, 'kind': kind, 'cfg': cfg, 'is_edit': True,
+        'cleaning_checks': [f for f, _ in TRACTOR_CLEANING_CHECKS] if kind == 'cleaning' else [],
+    })
+
+
+def _tractor_unit_filter(request):
+    try:
+        return int(request.GET.get('unit', ''))
+    except ValueError:
+        return None
+
+
+@login_required
+def tractor_list(request):
+    kind = request.GET.get('kind', 'start')
+    if kind not in TRACTOR_KINDS:
+        kind = 'start'
+    cfg = TRACTOR_KINDS[kind]
+    start_date, end_date, days_param, is_custom = _electricity_date_range(request, default_days=7)
+    unit_id = _tractor_unit_filter(request)
+
+    qs = cfg['model'].objects.filter(date__range=(start_date, end_date)).select_related('unit', 'created_by')
+    if unit_id:
+        qs = qs.filter(unit_id=unit_id)
+    limit = 500
+    objs = list(qs[:limit + 1])
+    truncated = len(objs) > limit
+    rows = [{
+        'obj': o,
+        'cells': [fn(o) for _, fn in cfg['columns']],
+        'can_edit': _can_edit_tractor_entry(request.user, o) if (request.user.is_superuser or request.user.has_perm('myapp.write_tractor')) else False,
+        'by': (o.created_by.get_full_name() or o.created_by.username) if o.created_by else '-',
+        'at': timezone.localtime(o.created_at).strftime('%d/%m/%Y %H:%M'),
+    } for o in objs[:limit]]
+    return render(request, 'myapp/tractor_list.html', {
+        'kinds': [(k, c['title']) for k, c in TRACTOR_KINDS.items()],
+        'kind': kind, 'cfg': cfg, 'headers': [h for h, _ in cfg['columns']], 'rows': rows,
+        'truncated': truncated, 'limit': limit,
+        'units': TractorUnit.objects.order_by('number'), 'selected_unit': unit_id,
+        'selected_days': days_param, 'is_custom': is_custom,
+        'start_date': start_date.strftime('%Y-%m-%d'), 'end_date': end_date.strftime('%Y-%m-%d'),
+    })
+
+
+def _tractor_unit_summary(start_date, end_date, unit_id=None, shift=None):
+    """สรุปต่อรถในช่วงวันที่: ชั่วโมง/น้ำมัน/ลิตรต่อชั่วโมง/ความพร้อมล่าสุด
+       shift กรองเฉพาะบันทึกที่มีกะ (เลิกงาน/ทำความสะอาด); บันทึกเติมน้ำมันไม่มีกะจึงไม่ถูกกรอง"""
+    ends = TractorWorkEnd.objects.filter(date__range=(start_date, end_date))
+    refuels = TractorRefuel.objects.filter(date__range=(start_date, end_date))
+    if shift:
+        ends = ends.filter(shift=shift)
+    if unit_id:
+        ends = ends.filter(unit_id=unit_id)
+        refuels = refuels.filter(unit_id=unit_id)
+    end_agg = {r['unit_id']: r for r in ends.values('unit_id').annotate(
+        net=Sum('net_hours'), maint=Sum('maintenance_hours'), eng=Sum('engine_hours'), n=Count('id'))}
+    fuel_agg = {r['unit_id']: r['liters'] for r in refuels.values('unit_id').annotate(liters=Sum('liters'))}
+
+    units = TractorUnit.objects.filter(is_active=True)
+    if unit_id:
+        units = units.filter(pk=unit_id)
+    summary = []
+    for unit in units.order_by('number'):
+        e = end_agg.get(unit.pk, {})
+        net = e.get('net') or Decimal('0')
+        liters = fuel_agg.get(unit.pk) or Decimal('0')
+        latest = TractorCleaning.objects.filter(unit=unit).order_by('-date', '-time', '-id').first()
+        summary.append({
+            'unit': unit, 'shifts': e.get('n', 0), 'net': net,
+            'maint': e.get('maint') or Decimal('0'), 'engine': e.get('eng') or Decimal('0'),
+            'liters': liters,
+            'lph': (liters / net) if net and liters else None,
+            'ready': None if latest is None else latest.is_ready,
+            'ready_date': latest.date if latest else None,
+        })
+    return summary
+
+
+@login_required
+def tractor_dashboard(request):
+    start_date, end_date, days_param, is_custom = _electricity_date_range(request, default_days=7)
+    unit_id = _tractor_unit_filter(request)
+    shift = request.GET.get('shift') if request.GET.get('shift') in ('day', 'night') else ''
+
+    summary = _tractor_unit_summary(start_date, end_date, unit_id, shift or None)
+    total_net = sum((s['net'] for s in summary), Decimal('0'))
+    total_maint = sum((s['maint'] for s in summary), Decimal('0'))
+    total_liters = sum((s['liters'] for s in summary), Decimal('0'))
+    fleet_lph = (total_liters / total_net) if total_net and total_liters else None
+    for s in summary:
+        # ธงเตือนคำนวณใน view (template เทียบตัวเลขไม่ได้): สิ้นเปลืองกว่าค่าเฉลี่ยกองรถเกิน 25%
+        s['lph_alert'] = bool(fleet_lph and s['lph'] and s['lph'] > fleet_lph * Decimal('1.25'))
+        s['net_f'] = float(s['net'])
+        s['liters_f'] = float(s['liters'])
+        s['lph_f'] = float(s['lph']) if s['lph'] is not None else None
+    ready_count = sum(1 for s in summary if s['ready'] is True)
+    not_ready_count = sum(1 for s in summary if s['ready'] is False)
+    no_report_count = sum(1 for s in summary if s['ready'] is None)
+
+    # ชั่วโมงรายวัน / น้ำมันรายวัน
+    ends = TractorWorkEnd.objects.filter(date__range=(start_date, end_date))
+    refuels = TractorRefuel.objects.filter(date__range=(start_date, end_date))
+    if shift:
+        ends = ends.filter(shift=shift)
+    if unit_id:
+        ends = ends.filter(unit_id=unit_id)
+        refuels = refuels.filter(unit_id=unit_id)
+    hours_by_day = {r['date']: r['v'] for r in ends.values('date').annotate(v=Sum('net_hours'))}
+    liters_by_day = {r['date']: r['v'] for r in refuels.values('date').annotate(v=Sum('liters'))}
+    date_list = [start_date + timedelta(days=i) for i in range((end_date - start_date).days + 1)]
+
+    # เริ่มงานแล้วยังไม่มีบันทึกเลิกงานของรถ/วัน/กะเดียวกัน (ดูเฉพาะเมื่อวาน-วันนี้ กันรายการเก่าค้างตลอดไป)
+    today = timezone.localdate()
+    open_shifts = []
+    for st in TractorWorkStart.objects.filter(date__gte=today - timedelta(days=1)).select_related('unit').order_by('-date', 'unit__number'):
+        if not TractorWorkEnd.objects.filter(unit=st.unit, date=st.date, shift=st.shift).exists():
+            open_shifts.append(st)
+
+    return render(request, 'myapp/tractor_dashboard.html', {
+        'summary': summary,
+        'total_net': round(float(total_net), 2), 'total_maint': round(float(total_maint), 2),
+        'total_liters': round(float(total_liters), 2),
+        'fleet_lph': round(float(fleet_lph), 2) if fleet_lph else None,
+        'ready_count': ready_count, 'not_ready_count': not_ready_count, 'no_report_count': no_report_count,
+        'open_shifts': open_shifts,
+        'units': TractorUnit.objects.order_by('number'), 'selected_unit': unit_id, 'selected_shift': shift,
+        'selected_days': days_param, 'is_custom': is_custom,
+        'start_date': start_date.strftime('%Y-%m-%d'), 'end_date': end_date.strftime('%Y-%m-%d'),
+        'chart_units': json.dumps([f'เบอร์ {s["unit"].number}' for s in summary], cls=DjangoJSONEncoder),
+        'chart_unit_hours': json.dumps([s['net_f'] for s in summary], cls=DjangoJSONEncoder),
+        'chart_dates': json.dumps([d.strftime('%d/%m') for d in date_list], cls=DjangoJSONEncoder),
+        'chart_day_hours': json.dumps([float(hours_by_day[d]) if d in hours_by_day else None for d in date_list], cls=DjangoJSONEncoder),
+        'chart_day_liters': json.dumps([float(liters_by_day[d]) if d in liters_by_day else None for d in date_list], cls=DjangoJSONEncoder),
+        'can_write': request.user.is_superuser or request.user.has_perm('myapp.write_tractor'),
+    })
+
+
+def _xl_safe(value):
+    """กัน Excel formula injection — ข้อความที่ผู้ใช้ภายนอกกรอกอาจขึ้นต้นด้วย = + - @"""
+    if isinstance(value, str) and value[:1] in ('=', '+', '-', '@'):
+        return "'" + value
+    return value
+
+
+@login_required
+def tractor_export_excel(request):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+
+    start_date, end_date, days_param, is_custom = _electricity_date_range(request, default_days=30)
+    unit_id = _tractor_unit_filter(request)
+
+    wb = Workbook()
+    header_font = Font(bold=True, color='FFFFFF')
+    header_fill = PatternFill(start_color='4F46E5', end_color='4F46E5', fill_type='solid')
+
+    def finish(ws):
+        for cell in ws[1]:
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal='center')
+        for col_cells in ws.columns:
+            length = max((len(str(c.value)) if c.value is not None else 0) for c in col_cells)
+            ws.column_dimensions[col_cells[0].column_letter].width = min(max(length + 2, 10), 40)
+
+    ws = wb.active
+    ws.title = 'สรุปต่อรถ'
+    ws.append(['เบอร์', 'จำนวนกะที่เลิกงาน', 'ชม.จากมิเตอร์', 'ชม.บำรุงรักษา', 'ชม.สุทธิ', 'น้ำมัน (ลิตร)', 'ลิตร/ชม.', 'ความพร้อมล่าสุด', 'วันที่เช็กล่าสุด'])
+    for s in _tractor_unit_summary(start_date, end_date, unit_id):
+        ws.append([s['unit'].number, s['shifts'], float(s['engine']), float(s['maint']), float(s['net']),
+                   float(s['liters']), round(float(s['lph']), 2) if s['lph'] else '',
+                   {True: 'พร้อม', False: 'ไม่พร้อม', None: 'ไม่มีรายงาน'}[s['ready']],
+                   _t_date(s['ready_date']) if s['ready_date'] else ''])
+    finish(ws)
+
+    for key, cfg in TRACTOR_KINDS.items():
+        ws = wb.create_sheet(cfg['title'].replace('/', '-')[:31])
+        ws.append([h for h, _ in cfg['columns']] + ['ผู้บันทึก', 'บันทึกเมื่อ'])
+        qs = cfg['model'].objects.filter(date__range=(start_date, end_date)).select_related('unit', 'created_by')
+        if unit_id:
+            qs = qs.filter(unit_id=unit_id)
+        for o in qs.order_by('date', 'id'):
+            ws.append([_xl_safe(fn(o)) for _, fn in cfg['columns']] + [
+                _xl_safe((o.created_by.get_full_name() or o.created_by.username) if o.created_by else '-'),
+                timezone.localtime(o.created_at).strftime('%d/%m/%Y %H:%M'),
+            ])
+        finish(ws)
+
+    response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = f'attachment; filename="tractor_{start_date}_{end_date}.xlsx"'
+    wb.save(response)
+    return response

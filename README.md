@@ -38,6 +38,7 @@ LAMY is a web-based industrial operations management system built for a large-sc
 - **Manual Library** (`/manuals/`) — Structured machine operation & maintenance manuals (cover info, safety precautions, part names, pre-use checklist, operating steps, daily/periodic maintenance, troubleshooting, specifications), built via a multi-section form with dynamic add/remove rows.
 - **Task Manager** (`/tasks/`) — A hub page linking to 4 equipment-readiness test types, each its own sub-module with its own list/form pages: **Rotating/Electrical/Control** (`/tasks/rotating/`) — pick equipment from the registry, track a task through Todo → Doing → Done, and record a full vibration measurement set (Amp, DE/NDE, Temp) for both the no-load and loaded run phases, compared side by side (each phase reading is also written into `CBMVibration` so it shows in the equipment's normal CBM history); **Water System Test (CIP)** (`/watercip/`) — pick a process, a start equipment and an end equipment along the tested water path, then log an unlimited number of pH readings (time + value); **Steam System Test (Leak Inspection)** (`/steamleak/`) — pick a process and a single piece of equipment, then work through a repeatable checklist (topic → item → standard → normal/abnormal; if abnormal, cause → corrective action → fix-due date); **Flushing Test** (`/flushing/`) — pick a process and a pipe/equipment, log unlimited blow rounds (round number, start/end time, blow pressure in bar, whether a copper plate was inserted, and — only when a plate was used — the count of spots larger than 0.3mm found), with pass/fail per round computed automatically (≤ 3 oversized spots/cm² passes). All 4 share the same task shell (title/assignee/status/note).
 - **Energy Tracking — Electricity** (`/electricity/`, Phase 1 of a broader Energy module; steam usage is a planned Phase 2) — Daily cumulative electricity-meter readings per plant (ESC-A / ESC-B), with each meter optionally linked to multiple pieces of equipment to auto-calculate a daily kWh(Max) target from their `power_kw`. Dashboards at plant level and per-meter/process level show actual vs. target kWh, a daily trend chart, a 6-month summary table, and month-over-month/year-over-year % comparisons.
+- **Tractor Tracking — แทรกเตอร์ดันเชื้อเพลิง** (`/tractor/`) — Mobile-first entry forms that replace the Microsoft Forms daily report (start work, end work, shift swap, refuel, cleaning/readiness check), a dashboard (net hours, fuel, L/h, readiness, shifts started but not ended) and multi-sheet Excel export. Built for **external users** (contractor drivers) who can add and edit their own entries for 24 h but never delete, and are locked out of every other module.
 
 The system is primarily operated by plant engineers and maintenance teams, with data used for production optimization and equipment health trend analysis.
 
@@ -208,8 +209,10 @@ lamy-project/
 │   ├── urls.py                     # App URL routing
 │   ├── forms.py                    # Django ModelForms (all modules)
 │   ├── admin.py                    # Django Admin configuration
+│   ├── middleware.py               # ExternalUserRestrictionMiddleware (allowlist for 'Tractor External' group)
+│   ├── context_processors.py       # is_tractor_external flag for templates
 │   ├── management/commands/        # import_material_master, link_material_master, backfills
-│   ├── migrations/                 # 115 database migration files
+│   ├── migrations/                 # 120 database migration files
 │   └── templates/
 │       └── myapp/
 │           ├── base.html           # Master layout with navigation
@@ -503,11 +506,21 @@ Static, read-only training prototype at `/training/trainer/p-101/` (sidebar of t
 - All CSS is scoped under `#p101` and uses container queries (sidebar width would otherwise skew viewport breakpoints); JS is wrapped in an IIFE and uses `#p101-<view>` URL hashes for its five in-page tabs.
 - All P-101 figures (12.8 mm/s, 95 °C, spectrum) are simulated for learning, not real measurements.
 
+### Tractor Tracking (แทรกเตอร์ดันเชื้อเพลิง)
+
+Module at `/tractor/` (own sidebar group "แทรกเตอร์"), replacing the contractor's Microsoft Forms report. Permission `write_tractor`.
+
+- Five entry types, one shared view (`tractor_add/<kind>`) and one shared template (`tractor_form.html`), configured by the `TRACTOR_KINDS` dict in `views.py` (model, form, title, list/Excel columns): `start`, `end`, `swap`, `refuel`, `cleaning`. Morning Talk from the old form is intentionally not included.
+- `date` is the **shift start date** (a night shift after midnight still belongs to the evening it started); the form's default date/shift is derived from Bangkok time. Net hours = meter hours − maintenance hours (auto-filled when left blank, rejected if inconsistent). Start and end are separate submissions with no link; the dashboard flags units that started (yesterday/today) but have no end record for the same unit/date/shift.
+- Dashboard (`/tractor/`, Chart.js, `days`/`start`/`end` + unit + shift filters), history with edit links (`/tractor/history/`), Excel export (`/tractor/export/`, one sheet per entry type + per-unit summary; text cells are escaped against formula injection).
+- **External users:** member of group "Tractor External" (is_staff = False, created by an admin in Django Admin). `ExternalUserRestrictionMiddleware` is **deny-by-default** — they may only reach `tractor_*` URLs, login and logout; everything else redirects (GET) or 403s (POST). Login sends them to `/tractor/entry/`. They can view the whole module's dashboard/history, edit only their own entries within 24 h (`TRACTOR_EDIT_WINDOW_HOURS`), and there is no delete route (deletes exist only in Django Admin, superuser only). Internal staff use the "Tractor Staff" group (no auto-membership — assign per person).
+- `TractorUnit` is the master list (เบอร์ 1–13 seeded by migration `0119`); add/deactivate units in Django Admin.
+
 ### Access Control (Module-level Write Permissions)
 
 Staff-level write access is scoped per module using Django's built-in Groups/Permissions, replacing the earlier all-or-nothing `is_staff` check:
 
-- 12 synthetic permissions (`write_boiler`, `write_equipment`, `write_cbm`, `write_maintenance`, `write_mill`, `write_docs`, `write_inventory`, `write_tools`, `write_training`, `write_general`, `write_energy`, `write_materials`) are declared on `Profile.Meta.permissions` and auto-created in `auth_permission` on `migrate`.
+- 13 synthetic permissions (`write_boiler`, `write_equipment`, `write_cbm`, `write_maintenance`, `write_mill`, `write_docs`, `write_inventory`, `write_tools`, `write_training`, `write_general`, `write_energy`, `write_materials`, `write_tractor`) are declared on `Profile.Meta.permissions` and auto-created in `auth_permission` on `migrate`.
 - A matching Group per module (e.g. "Boiler Staff", "CBM Staff", "Energy Staff") is seeded by data migrations (`0095_seed_module_groups.py`, plus `0097_seed_energy_group.py` for the Energy module and `0109_seed_materials_group.py` for Material Master, both added later), which also grandfather all pre-existing `is_staff` users into every Group so no one loses access on deploy. New staff accounts start in zero Groups and must be assigned via Django Admin → Groups.
 - The `module_required('<key>')` decorator (`myapp/views.py`, replaces the old `staff_required`) gates each module's add/edit views: requires `is_staff` **and** the matching `write_<key>` permission, or `is_superuser` (which bypasses all module checks). The separate `superuser_required` decorator for destructive/admin-only actions is unchanged.
 - Templates hide nav links and dashboard shortcut cards for modules a user can't write to via `{% if perms.myapp.write_<key> %}` (`base.html`, `dashboard.html`, and the CBM tab in `equipment_data.html`) — this affects visibility of the entry point, not read access to the underlying views, most of which remain open to any logged-in user.
@@ -626,11 +639,19 @@ Energy Tracking — Electricity (Phase 1) (ระบบติดตามกา�
 └── ElectricityMeter       (meter_code, name, plant, location, equipment: M2M→Equipment, assumed_operating_hours, target_kwh_override)
     └── ElectricityReading (meter FK, date, reading_kwh: เลขมิเตอร์สะสม, is_meter_reset, note; unique per meter+date)
 
+Tractor Tracking (แทรกเตอร์ดันเชื้อเพลิง — /tractor/; ทุก log: date = วันที่เริ่มกะ, created_by FK User SET_NULL, created_at, updated_at)
+├── TractorUnit            (number unique 1-13, contractor, is_active)
+├── TractorWorkStart       (unit FK PROTECT, date, shift day/night, driver_name, start_time, start_meter)
+├── TractorWorkEnd         (unit FK PROTECT, date, shift, driver_name, end_time, end_meter, engine_hours, maintenance_hours, net_hours)
+├── TractorShiftSwap       (unit = คันใหม่, replaced_unit = คันที่ไปแทน, date, shift, driver_name, swap_time)
+├── TractorRefuel          (unit, date, time, fueler_name, period morning/evening, liters)
+└── TractorCleaning        (unit, date, time, shift, driver_name, เช็กลิสต์ 7 ช่อง Boolean, is_ready, return_time)
+
 ```
 
 Google Drive uploads (`RepairDocument` and Lathe job attachments → `LAMY/Lathe/<year>/<job_no>`; Drive files are not deleted when a record is removed/replaced) ไม่ใช้ Google API SDK โดยตรง — ส่งไฟล์ผ่าน Google Apps Script Web App (`gas_webapp_script.js`, ตั้งค่า URL ที่ `GAS_WEBAPP_URL` ใน `.env`). ไฟล์ที่อัปโหลดสำเร็จจะถูกตั้งสิทธิ์เป็น "Anyone with the link — Viewer" อัตโนมัติ.
 
-Database migrations: **115 migration files** in `myapp/migrations/`.
+Database migrations: **120 migration files** in `myapp/migrations/`.
 
 ---
 
@@ -867,6 +888,19 @@ Stock is kept **per department storeroom** (`InventoryStock`); cross-department 
 | GET/POST | `/electricity/reading/add/` | Add a daily reading (meter chosen in the form) |
 | GET/POST | `/electricity/reading/add/<meter_id>/` | Add a daily reading for a specific meter |
 | GET | `/electricity/readings/` | Reading history (`?meter=`) |
+
+### Tractor Tracking
+
+| Method | URL | Description |
+|---|---|---|
+| GET | `/tractor/` | Dashboard (`?days=`/`?start=`&`?end=`, `?unit=<id>`, `?shift=day\|night`) — any logged-in user |
+| GET | `/tractor/entry/` | Entry hub (5 buttons + my entries from the last 24 h) — needs `write_tractor` |
+| GET/POST | `/tractor/add/<kind>/` | Add entry; `kind` = `start`, `end`, `swap`, `refuel`, `cleaning` — needs `write_tractor` |
+| GET/POST | `/tractor/edit/<kind>/<pk>/` | Edit — owner within 24 h, or superuser |
+| GET | `/tractor/history/` | History per entry type (`?kind=`, date range, `?unit=`) |
+| GET | `/tractor/export/` | Excel (.xlsx) download, same filters |
+
+There is deliberately no delete endpoint. Users in the "Tractor External" group can reach only these URLs plus login/logout.
 
 ### Knowledge Center — P-101 Trainer
 

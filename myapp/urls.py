@@ -255,5 +255,13 @@ urlpatterns = [
     path('api/materials/search/',      api_material_search, name='api_material_search'),
     path('api/materials/similar/',     api_material_similar, name='api_material_similar'),
 
+    # ===== Tractor Module =====
+    path('tractor/',                          tractor_dashboard,    name='tractor_dashboard'),
+    path('tractor/entry/',                    tractor_home,         name='tractor_home'),
+    path('tractor/add/<str:kind>/',           tractor_add,          name='tractor_add'),
+    path('tractor/edit/<str:kind>/<int:pk>/', tractor_edit,         name='tractor_edit'),
+    path('tractor/history/',                  tractor_list,         name='tractor_list'),
+    path('tractor/export/',                   tractor_export_excel, name='tractor_export_excel'),
+
     #EX. path('aboutus', AboutUs)@ localhost:8000/aboutus
 ]

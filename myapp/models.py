@@ -82,6 +82,7 @@ class Profile(models.Model):
             ('write_general', 'เขียนข้อมูล: งานทั่วไป (คู่มือ/งานมอบหมาย/จองรถ/โรงกลึง)'),
             ('write_energy', 'เขียนข้อมูล: พลังงาน (ไฟฟ้า/ไอน้ำ)'),
             ('write_materials', 'เขียนข้อมูล: Material Master (รหัสวัสดุ SAP)'),
+            ('write_tractor', 'เขียนข้อมูล: แทรกเตอร์ดันเชื้อเพลิง (Tractor)'),
         ]
 
 # ==========================================
@@ -3181,3 +3182,158 @@ class GearTrialRun(models.Model):
         """อุณหภูมิ Oil Sump สูงสุดจากทุกช่วงเวลา (°C) หรือ None"""
         nums = [n for n in (_me_num(getattr(self, f)) for f in GEAR_SUMP_FIELDS) if n is not None]
         return max(nums) if nums else None
+
+
+# ==========================================
+# 10. Tractor Module — แทรกเตอร์ดันเชื้อเพลิง
+# ==========================================
+
+TRACTOR_SHIFT_CHOICES = [
+    ('day', 'กะเช้า (06:00-18:00 น.)'),
+    ('night', 'กะดึก (18:00-06:00 น.)'),
+]
+TRACTOR_REFUEL_PERIOD_CHOICES = [
+    ('morning', 'เช้า'),
+    ('evening', 'เย็น'),
+]
+TRACTOR_READY_CHOICES = [
+    (True, 'พร้อม'),
+    (False, 'ไม่พร้อม'),
+]
+# บันทึกที่ผู้ใช้ภายนอกแก้ไขของตัวเองได้ภายในเวลานี้หลังบันทึก
+TRACTOR_EDIT_WINDOW_HOURS = 24
+
+
+class TractorUnit(models.Model):
+    """ทะเบียนแทรกเตอร์ (เบอร์ 1-13) — เพิ่ม/ปิดคันได้ที่ Django Admin"""
+    number = models.PositiveIntegerField(unique=True, verbose_name="หมายเลขเครื่องจักร (เบอร์)")
+    contractor = models.CharField(max_length=100, null=True, blank=True, verbose_name="ผู้รับเหมา")
+    is_active = models.BooleanField(default=True, verbose_name="ใช้งานอยู่")
+
+    class Meta:
+        verbose_name = "แทรกเตอร์"
+        verbose_name_plural = "แทรกเตอร์"
+        ordering = ['number']
+
+    def __str__(self):
+        return f"เบอร์ {self.number}"
+
+
+class _TractorLogBase(models.Model):
+    """ฟิลด์ร่วมของบันทึกแทรกเตอร์ทุกประเภท
+       date = วันที่เริ่มกะ (กะดึกที่ข้ามเที่ยงคืนยังนับเป็นวันที่เริ่มกะ ไม่ใช่วันที่ปฏิทินของเวลา)"""
+    date = models.DateField(verbose_name="วันที่")
+    created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='%(class)s_created', verbose_name="ผู้บันทึก")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+        ordering = ['-date', '-id']
+
+
+class TractorWorkStart(_TractorLogBase):
+    """เริ่มทำงาน"""
+    unit = models.ForeignKey(TractorUnit, on_delete=models.PROTECT, related_name='work_starts', verbose_name="หมายเลขเครื่องจักร")
+    driver_name = models.CharField(max_length=100, verbose_name="ชื่อจริงพนักงานขับรถ")
+    start_time = models.TimeField(verbose_name="เวลาเริ่มทำงาน")
+    shift = models.CharField(max_length=10, choices=TRACTOR_SHIFT_CHOICES, verbose_name="กะทำงาน")
+    start_meter = models.DecimalField(max_digits=10, decimal_places=1, null=True, blank=True, verbose_name="มิเตอร์ตอนเริ่มทำงาน")
+
+    class Meta(_TractorLogBase.Meta):
+        verbose_name = "เริ่มทำงาน"
+        verbose_name_plural = "เริ่มทำงาน"
+
+    def __str__(self):
+        return f"เริ่มงาน {self.unit} {self.date}"
+
+
+class TractorWorkEnd(_TractorLogBase):
+    """เลิกทำงาน (ชั่วโมงสุทธิ = ชั่วโมงจากมิเตอร์รถ - ชั่วโมงบำรุงรักษา)"""
+    unit = models.ForeignKey(TractorUnit, on_delete=models.PROTECT, related_name='work_ends', verbose_name="หมายเลขเครื่องจักร")
+    driver_name = models.CharField(max_length=100, verbose_name="ชื่อจริงพนักงานขับรถ")
+    end_time = models.TimeField(verbose_name="เวลาเลิกทำงาน")
+    shift = models.CharField(max_length=10, choices=TRACTOR_SHIFT_CHOICES, verbose_name="กะทำงาน")
+    end_meter = models.DecimalField(max_digits=10, decimal_places=1, null=True, blank=True, verbose_name="มิเตอร์ตอนเลิกทำงาน")
+    engine_hours = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True, verbose_name="ชั่วโมงทำงาน จากมิเตอร์รถ")
+    maintenance_hours = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True, verbose_name="ชั่วโมงบำรุงรักษา")
+    net_hours = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True, verbose_name="ชั่วโมงทำงาน (หลังหักชั่วโมงบำรุงรักษา)")
+
+    class Meta(_TractorLogBase.Meta):
+        verbose_name = "เลิกทำงาน"
+        verbose_name_plural = "เลิกทำงาน"
+
+    def __str__(self):
+        return f"เลิกงาน {self.unit} {self.date}"
+
+
+class TractorShiftSwap(_TractorLogBase):
+    """ขึ้นสลับทำงาน (เปลี่ยนรถที่ทำงาน)"""
+    unit = models.ForeignKey(TractorUnit, on_delete=models.PROTECT, related_name='swaps_in', verbose_name="หมายเลขเครื่องจักรคันใหม่")
+    replaced_unit = models.ForeignKey(TractorUnit, on_delete=models.PROTECT, related_name='swaps_out', verbose_name="หมายเลขเครื่องจักรคันที่ไปแทน")
+    driver_name = models.CharField(max_length=100, verbose_name="ชื่อจริงพนักงานขับรถ")
+    shift = models.CharField(max_length=10, choices=TRACTOR_SHIFT_CHOICES, verbose_name="กะทำงาน")
+    swap_time = models.TimeField(verbose_name="เวลาที่ขึ้นไปแทน")
+
+    class Meta(_TractorLogBase.Meta):
+        verbose_name = "ขึ้นสลับทำงาน"
+        verbose_name_plural = "ขึ้นสลับทำงาน"
+
+    def __str__(self):
+        return f"สลับ {self.unit} แทน {self.replaced_unit} {self.date}"
+
+
+class TractorRefuel(_TractorLogBase):
+    """เติมน้ำมัน"""
+    unit = models.ForeignKey(TractorUnit, on_delete=models.PROTECT, related_name='refuels', verbose_name="หมายเลขเครื่องจักร")
+    time = models.TimeField(verbose_name="เวลา")
+    fueler_name = models.CharField(max_length=100, verbose_name="ชื่อพนักงานเติมน้ำมัน")
+    period = models.CharField(max_length=10, choices=TRACTOR_REFUEL_PERIOD_CHOICES, verbose_name="เติมน้ำมันตอน")
+    liters = models.DecimalField(max_digits=8, decimal_places=2, verbose_name="จำนวนลิตร เติมน้ำมัน")
+
+    class Meta(_TractorLogBase.Meta):
+        verbose_name = "เติมน้ำมัน"
+        verbose_name_plural = "เติมน้ำมัน"
+
+    def __str__(self):
+        return f"เติมน้ำมัน {self.unit} {self.liters} ลิตร {self.date}"
+
+
+# เช็กลิสต์ทำความสะอาด (ข้อ 34-40 ของฟอร์มเดิม): (ชื่อฟิลด์, คำอธิบาย)
+TRACTOR_CLEANING_CHECKS = [
+    ('clean_under_engine', 'เป่าฝุ่นกากอ้อย ใต้ท้องห้องเครื่อง'),
+    ('clean_battery_bay', 'เป่าฝุ่นกากอ้อย ห้องเครื่อง ช่องเก็บแบตเตอรี่'),
+    ('clean_hydraulic', 'เป่าฝุ่นกากอ้อย ใต้หัวเก่งและซอกถังไฮดรอลิค'),
+    ('clean_radiator', 'เป่าฝุ่นกากอ้อย แผงหม้อน้ำ ห้องเครื่อง'),
+    ('clean_air_filter', 'เป่าฝุ่นกากอ้อย ห้องกรองอากาศ ใส้กรองอากาศชั้นนอก'),
+    ('clean_turbo_exhaust', 'เป่าฝุ่นกากอ้อย ท่อไอเสีย เทอร์โบชาร์จเจอร์'),
+    ('under_plate_locked', 'แผ่นปิดใต้ท้องรถ ปิดแล้ว ล็อกแล้ว'),
+]
+
+
+class TractorCleaning(_TractorLogBase):
+    """ทำความสะอาดและเช็คความพร้อมเครื่องจักร"""
+    unit = models.ForeignKey(TractorUnit, on_delete=models.PROTECT, related_name='cleanings', verbose_name="หมายเลขเครื่องจักร")
+    driver_name = models.CharField(max_length=100, verbose_name="ชื่อจริงพนักงานขับรถ")
+    time = models.TimeField(verbose_name="เวลาที่ขับรถลงมา")
+    shift = models.CharField(max_length=10, choices=TRACTOR_SHIFT_CHOICES, verbose_name="กะทำงาน")
+    clean_under_engine = models.BooleanField(default=False, verbose_name=TRACTOR_CLEANING_CHECKS[0][1])
+    clean_battery_bay = models.BooleanField(default=False, verbose_name=TRACTOR_CLEANING_CHECKS[1][1])
+    clean_hydraulic = models.BooleanField(default=False, verbose_name=TRACTOR_CLEANING_CHECKS[2][1])
+    clean_radiator = models.BooleanField(default=False, verbose_name=TRACTOR_CLEANING_CHECKS[3][1])
+    clean_air_filter = models.BooleanField(default=False, verbose_name=TRACTOR_CLEANING_CHECKS[4][1])
+    clean_turbo_exhaust = models.BooleanField(default=False, verbose_name=TRACTOR_CLEANING_CHECKS[5][1])
+    under_plate_locked = models.BooleanField(default=False, verbose_name=TRACTOR_CLEANING_CHECKS[6][1])
+    is_ready = models.BooleanField(choices=TRACTOR_READY_CHOICES, verbose_name="เครื่องจักรพร้อมทำงาน")
+    return_time = models.TimeField(null=True, blank=True, verbose_name="เวลาที่รถขึ้นกลับไปทำงานคืน")
+
+    class Meta(_TractorLogBase.Meta):
+        verbose_name = "ทำความสะอาดและเช็คความพร้อม"
+        verbose_name_plural = "ทำความสะอาดและเช็คความพร้อม"
+
+    def __str__(self):
+        return f"ทำความสะอาด {self.unit} {self.date}"
+
+    def checks_done(self):
+        return sum(1 for f, _ in TRACTOR_CLEANING_CHECKS if getattr(self, f))

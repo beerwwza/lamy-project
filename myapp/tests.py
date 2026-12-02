@@ -2480,3 +2480,258 @@ class GearTrialRunRangeValidationTests(TestCase):
         self.assertEqual((attrs['min'], attrs['max']), (-10, 200))
         self.assertEqual(form.fields['nl_0m_amp'].widget.attrs['min'], 0)
         self.assertEqual(form.fields['ld_30m_pct'].widget.attrs['max'], 150)
+
+
+# ==========================================
+# Tractor module — สิทธิ์ผู้ใช้ภายนอก, แก้ไข 24 ชม., validation, Excel
+# ==========================================
+import io
+from datetime import timedelta
+
+from django.contrib.auth.models import Group
+from django.utils import timezone
+
+from .models import (TractorUnit, TractorWorkStart, TractorWorkEnd, TractorShiftSwap,
+                     TractorRefuel, TractorCleaning)
+
+
+class TractorBase(TestCase):
+    def setUp(self):
+        # TractorUnit 1-13 และ Group ถูก seed โดย migration 0119
+        self.unit1 = TractorUnit.objects.get(number=1)
+        self.unit2 = TractorUnit.objects.get(number=2)
+        self.ext = User.objects.create_user('driver1', password='pw12345!x')
+        self.ext.groups.add(Group.objects.get(name='Tractor External'))
+        self.ext2 = User.objects.create_user('driver2', password='pw12345!x')
+        self.ext2.groups.add(Group.objects.get(name='Tractor External'))
+        self.staff = User.objects.create_user('staff1', password='pw12345!x', is_staff=True)
+        self.boss = User.objects.create_superuser('boss', 'b@x.com', 'pw12345!x')
+
+    def login(self, user):
+        c = Client()
+        c.force_login(user)
+        return c
+
+    def start_payload(self, **over):
+        data = {'date': timezone.localdate().isoformat(), 'unit': self.unit1.pk, 'driver_name': 'สมชาย ใจดี',
+                'start_time': '06:05', 'shift': 'day', 'start_meter': '1200.5'}
+        data.update(over)
+        return data
+
+
+class TractorExternalAccessTests(TractorBase):
+    def test_external_login_lands_on_tractor_home(self):
+        r = Client().post(reverse('login'), {'username': 'driver1', 'password': 'pw12345!x'})
+        self.assertRedirects(r, reverse('tractor_home'), fetch_redirect_response=False)
+
+    def test_external_blocked_from_other_modules(self):
+        c = self.login(self.ext)
+        for name in ('dashboard', 'equipment_list', 'electricity_plant_dashboard', 'material_list',
+                     'lathe_list', 'dashboard_api', 'boiler'):
+            r = c.get(reverse(name))
+            self.assertRedirects(r, reverse('tractor_home'), fetch_redirect_response=False, msg_prefix=name)
+        self.assertEqual(c.get('/admin/').status_code, 302)
+        self.assertIn('tractor', c.get('/admin/').url)
+
+    def test_external_post_to_other_module_is_403(self):
+        c = self.login(self.ext)
+        self.assertEqual(c.post(reverse('electricity_reading_add'), {}).status_code, 403)
+
+    def test_external_can_open_tractor_pages(self):
+        c = self.login(self.ext)
+        for name in ('tractor_dashboard', 'tractor_home', 'tractor_list', 'tractor_export_excel'):
+            self.assertEqual(c.get(reverse(name)).status_code, 200, name)
+        for kind in ('start', 'end', 'swap', 'refuel', 'cleaning'):
+            self.assertEqual(c.get(reverse('tractor_add', args=[kind])).status_code, 200, kind)
+
+    def test_external_sidebar_hides_other_modules(self):
+        html = self.login(self.ext).get(reverse('tractor_home')).content.decode()
+        self.assertNotIn(reverse('equipment_list'), html)
+        self.assertNotIn(reverse('electricity_plant_dashboard'), html)
+        self.assertIn(reverse('tractor_dashboard'), html)
+
+    def test_staff_without_permission_cannot_write_but_can_read(self):
+        c = self.login(self.staff)
+        self.assertEqual(c.get(reverse('tractor_dashboard')).status_code, 200)
+        self.assertEqual(c.get(reverse('tractor_add', args=['start'])).status_code, 403)
+        self.assertEqual(c.post(reverse('tractor_add', args=['start']), self.start_payload()).status_code, 403)
+
+    def test_no_delete_route_exists(self):
+        urls = [str(p.pattern) for p in __import__('myapp.urls', fromlist=['urlpatterns']).urlpatterns]
+        self.assertFalse([u for u in urls if u.startswith('tractor') and 'delete' in u])
+
+    def test_unknown_kind_404(self):
+        self.assertEqual(self.login(self.ext).get(reverse('tractor_add', args=['nope'])).status_code, 404)
+
+
+class TractorEntryTests(TractorBase):
+    def test_add_start_records_creator(self):
+        r = self.login(self.ext).post(reverse('tractor_add', args=['start']), self.start_payload())
+        self.assertRedirects(r, reverse('tractor_home'), fetch_redirect_response=False)
+        obj = TractorWorkStart.objects.get()
+        self.assertEqual(obj.created_by, self.ext)
+
+    def test_future_date_rejected(self):
+        future = (timezone.localdate() + timedelta(days=1)).isoformat()
+        r = self.login(self.ext).post(reverse('tractor_add', args=['start']), self.start_payload(date=future))
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(TractorWorkStart.objects.exists())
+
+    def test_duplicate_rejected(self):
+        c = self.login(self.ext)
+        c.post(reverse('tractor_add', args=['start']), self.start_payload())
+        r = c.post(reverse('tractor_add', args=['start']), self.start_payload())
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(TractorWorkStart.objects.count(), 1)
+
+    def test_inactive_unit_not_selectable(self):
+        self.unit1.is_active = False
+        self.unit1.save()
+        r = self.login(self.ext).post(reverse('tractor_add', args=['start']), self.start_payload())
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(TractorWorkStart.objects.exists())
+
+    def end_payload(self, **over):
+        data = {'date': timezone.localdate().isoformat(), 'unit': self.unit1.pk, 'driver_name': 'สมชาย',
+                'end_time': '18:00', 'shift': 'day', 'end_meter': '1212.0',
+                'engine_hours': '11.50', 'maintenance_hours': '1.00', 'net_hours': ''}
+        data.update(over)
+        return data
+
+    def test_end_net_hours_auto_computed(self):
+        self.login(self.ext).post(reverse('tractor_add', args=['end']), self.end_payload())
+        self.assertEqual(TractorWorkEnd.objects.get().net_hours, Decimal('10.50'))
+
+    def test_end_inconsistent_net_hours_rejected(self):
+        r = self.login(self.ext).post(reverse('tractor_add', args=['end']), self.end_payload(net_hours='3'))
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(TractorWorkEnd.objects.exists())
+
+    def test_end_maintenance_over_engine_and_over_24h_rejected(self):
+        c = self.login(self.ext)
+        c.post(reverse('tractor_add', args=['end']), self.end_payload(maintenance_hours='12'))
+        c.post(reverse('tractor_add', args=['end']), self.end_payload(engine_hours='30', maintenance_hours='1'))
+        self.assertFalse(TractorWorkEnd.objects.exists())
+
+    def test_refuel_liters_bounds(self):
+        c = self.login(self.ext)
+        base = {'date': timezone.localdate().isoformat(), 'time': '07:00', 'unit': self.unit1.pk,
+                'fueler_name': 'สมหมาย', 'period': 'morning'}
+        c.post(reverse('tractor_add', args=['refuel']), {**base, 'liters': '0'})
+        c.post(reverse('tractor_add', args=['refuel']), {**base, 'liters': '99999'})
+        self.assertFalse(TractorRefuel.objects.exists())
+        c.post(reverse('tractor_add', args=['refuel']), {**base, 'liters': '120.5'})
+        self.assertEqual(TractorRefuel.objects.get().liters, Decimal('120.50'))
+
+    def test_swap_same_unit_rejected(self):
+        r = self.login(self.ext).post(reverse('tractor_add', args=['swap']), {
+            'date': timezone.localdate().isoformat(), 'unit': self.unit1.pk, 'replaced_unit': self.unit1.pk,
+            'driver_name': 'x', 'shift': 'day', 'swap_time': '10:00'})
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(TractorShiftSwap.objects.exists())
+
+    def test_cleaning_requires_ready_answer_and_checks_optional(self):
+        c = self.login(self.ext)
+        base = {'date': timezone.localdate().isoformat(), 'unit': self.unit1.pk, 'driver_name': 'x',
+                'time': '17:00', 'shift': 'day'}
+        c.post(reverse('tractor_add', args=['cleaning']), base)
+        self.assertFalse(TractorCleaning.objects.exists())
+        c.post(reverse('tractor_add', args=['cleaning']), {**base, 'is_ready': 'False', 'clean_radiator': 'on'})
+        obj = TractorCleaning.objects.get()
+        self.assertFalse(obj.is_ready)
+        self.assertEqual(obj.checks_done(), 1)
+
+    def test_default_date_uses_bangkok_for_night_shift_after_midnight(self):
+        # 01:30 เวลาไทย = 18:30 UTC ของวันก่อนหน้า → กะดึกที่เริ่มเมื่อคืน ต้องเป็นวันที่ "เมื่อวาน" ตามเวลาไทย
+        from .views import _tractor_default_shift_and_date
+        fake_now = timezone.make_aware(timezone.datetime(2026, 12, 2, 1, 30), timezone.get_current_timezone())
+        with mock.patch('myapp.views.timezone.localtime', return_value=fake_now):
+            shift, d = _tractor_default_shift_and_date()
+        self.assertEqual(shift, 'night')
+        self.assertEqual(str(d), '2026-12-01')
+
+
+class TractorEditWindowTests(TractorBase):
+    def make(self, user, age_hours=1):
+        obj = TractorWorkStart.objects.create(
+            date=timezone.localdate(), unit=self.unit1, driver_name='a', start_time='06:00',
+            shift='day', created_by=user)
+        TractorWorkStart.objects.filter(pk=obj.pk).update(created_at=timezone.now() - timedelta(hours=age_hours))
+        return obj
+
+    def test_owner_can_edit_within_window(self):
+        obj = self.make(self.ext, 1)
+        c = self.login(self.ext)
+        url = reverse('tractor_edit', args=['start', obj.pk])
+        self.assertEqual(c.get(url).status_code, 200)
+        c.post(url, self.start_payload(driver_name='แก้ไขแล้ว', start_time='06:00'))
+        obj.refresh_from_db()
+        self.assertEqual(obj.driver_name, 'แก้ไขแล้ว')
+
+    def test_owner_cannot_edit_after_window(self):
+        obj = self.make(self.ext, 25)
+        self.assertEqual(self.login(self.ext).get(reverse('tractor_edit', args=['start', obj.pk])).status_code, 403)
+
+    def test_other_external_user_cannot_edit(self):
+        obj = self.make(self.ext, 1)
+        self.assertEqual(self.login(self.ext2).get(reverse('tractor_edit', args=['start', obj.pk])).status_code, 403)
+
+    def test_superuser_can_edit_old_entry(self):
+        obj = self.make(self.ext, 100)
+        self.assertEqual(self.login(self.boss).get(reverse('tractor_edit', args=['start', obj.pk])).status_code, 200)
+
+    def test_edit_does_not_flag_self_as_duplicate(self):
+        obj = self.make(self.ext, 1)
+        r = self.login(self.ext).post(reverse('tractor_edit', args=['start', obj.pk]),
+                                      self.start_payload(start_time='06:00', driver_name='เดิม'))
+        self.assertEqual(r.status_code, 302)
+
+
+class TractorDashboardExportTests(TractorBase):
+    def seed(self):
+        today = timezone.localdate()
+        TractorWorkEnd.objects.create(date=today, unit=self.unit1, driver_name='a', end_time='18:00', shift='day',
+                                      engine_hours=Decimal('11'), maintenance_hours=Decimal('1'), net_hours=Decimal('10'))
+        TractorRefuel.objects.create(date=today, time='07:00', unit=self.unit1, fueler_name='b', period='morning', liters=Decimal('200'))
+        TractorCleaning.objects.create(date=today, time='17:00', unit=self.unit2, driver_name='c', shift='day', is_ready=False)
+        TractorWorkStart.objects.create(date=today, unit=self.unit2, driver_name='d', start_time='06:00', shift='day')
+
+    def test_dashboard_numbers(self):
+        self.seed()
+        r = self.login(self.ext).get(reverse('tractor_dashboard'))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.context['total_net'], 10.0)
+        self.assertEqual(r.context['total_liters'], 200.0)
+        self.assertEqual(r.context['fleet_lph'], 20.0)
+        self.assertEqual(r.context['not_ready_count'], 1)
+        self.assertEqual(len(r.context['open_shifts']), 1)   # เบอร์ 2 เริ่มงานแต่ยังไม่เลิก
+
+    def test_dashboard_unit_and_bad_params_do_not_crash(self):
+        self.seed()
+        c = self.login(self.ext)
+        self.assertEqual(c.get(reverse('tractor_dashboard'), {'unit': 'abc', 'shift': 'zzz', 'days': 'x'}).status_code, 200)
+        r = c.get(reverse('tractor_dashboard'), {'unit': self.unit2.pk})
+        self.assertEqual(r.context['total_net'], 0.0)
+
+    def test_list_shows_edit_only_for_own_recent_rows(self):
+        TractorWorkStart.objects.create(date=timezone.localdate(), unit=self.unit1, driver_name='a',
+                                        start_time='06:00', shift='day', created_by=self.ext)
+        TractorWorkStart.objects.create(date=timezone.localdate(), unit=self.unit2, driver_name='b',
+                                        start_time='06:00', shift='day', created_by=self.ext2)
+        rows = self.login(self.ext).get(reverse('tractor_list'), {'kind': 'start'}).context['rows']
+        self.assertEqual(sorted(r['can_edit'] for r in rows), [False, True])
+
+    def test_export_excel_sheets_and_formula_injection(self):
+        from openpyxl import load_workbook
+        self.seed()
+        TractorRefuel.objects.create(date=timezone.localdate(), time='08:00', unit=self.unit1, fueler_name='=HYPERLINK("x")',
+                                     period='morning', liters=Decimal('10'))
+        r = self.login(self.ext).get(reverse('tractor_export_excel'), {'days': 30})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('spreadsheetml', r['Content-Type'])
+        wb = load_workbook(io.BytesIO(r.content))
+        self.assertEqual(len(wb.sheetnames), 6)
+        refuel_ws = wb['เติมน้ำมัน']
+        names = [row[3].value for row in refuel_ws.iter_rows(min_row=2)]
+        self.assertIn("'=HYPERLINK(\"x\")", names)
+        self.assertNotIn('=HYPERLINK("x")', names)

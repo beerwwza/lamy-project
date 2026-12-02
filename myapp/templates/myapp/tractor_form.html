@@ -1,0 +1,77 @@
+{% extends 'myapp/base.html' %}
+{% block title %}{{ cfg.title }} | Tractor{% endblock title %}
+
+{% block content %}
+<main class="flex-1 flex flex-col h-screen overflow-hidden">
+    <header class="min-h-16 glass-panel border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 pl-4 pr-16 md:pl-6 py-2 z-10 bg-white/80 dark:bg-slate-900/80">
+        <h1 class="text-lg font-bold text-slate-800 dark:text-slate-100 leading-tight pl-10 md:pl-0">{% if is_edit %}แก้ไข: {% endif %}{{ cfg.title }}</h1>
+        <a href="{% if is_edit %}{% url 'tractor_list' %}?kind={{ kind }}{% else %}{% url 'tractor_home' %}{% endif %}" class="text-sm text-slate-500 hover:text-slate-700 dark:hover:text-slate-300">← ย้อนกลับ</a>
+    </header>
+
+    <div class="flex-1 overflow-y-auto p-4 pb-24 md:p-6">
+        <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 md:p-6 max-w-lg">
+            <p class="text-xs text-slate-500 dark:text-slate-400 mb-4">{{ cfg.desc }} · วันที่ให้ลงเป็น <b>วันที่เริ่มกะ</b> (กะดึกหลังเที่ยงคืนยังใช้วันที่ของคืนที่เริ่มกะ)</p>
+
+            <form method="post" class="space-y-5" id="tractor-form">
+                {% csrf_token %}
+
+                {% if form.non_field_errors %}
+                <div class="bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2 rounded-lg">{{ form.non_field_errors }}</div>
+                {% endif %}
+
+                {% for field in form %}
+                {% if field.name in cleaning_checks %}
+                {% if field.name == cleaning_checks.0 %}<p class="text-sm font-semibold text-slate-700 dark:text-slate-200 pt-2">เช็กลิสต์ทำความสะอาด</p>{% endif %}
+                <label class="flex items-center gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-700 min-h-12 cursor-pointer">
+                    {{ field }}
+                    <span class="text-sm text-slate-700 dark:text-slate-200">{{ field.label }}</span>
+                </label>
+                {% elif field.field.widget.input_type == 'radio' %}
+                <div>
+                    <label class="text-sm font-medium text-slate-600 dark:text-slate-300 block mb-2">{{ field.label }}{% if field.field.required %} <span class="text-red-500">*</span>{% endif %}</label>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {% for radio in field %}
+                        <label class="flex items-center gap-3 p-3 rounded-lg border border-slate-300 dark:border-slate-700 min-h-12 cursor-pointer has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50 dark:has-[:checked]:bg-emerald-900/30">
+                            {{ radio.tag }}
+                            <span class="text-sm text-slate-700 dark:text-slate-200">{{ radio.choice_label }}</span>
+                        </label>
+                        {% endfor %}
+                    </div>
+                    {% if field.errors %}<p class="text-red-500 text-xs mt-1">{{ field.errors|join:" " }}</p>{% endif %}
+                </div>
+                {% else %}
+                <div>
+                    <label class="text-sm font-medium text-slate-600 dark:text-slate-300 block mb-1" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} <span class="text-red-500">*</span>{% endif %}</label>
+                    {% if field.field.widget.input_type == 'select' %}
+                    <div class="relative">
+                        {{ field }}
+                        <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
+                    </div>
+                    {% else %}
+                    {{ field }}
+                    {% endif %}
+                    {% if field.errors %}<p class="text-red-500 text-xs mt-1">{{ field.errors|join:" " }}</p>{% endif %}
+                </div>
+                {% endif %}
+                {% endfor %}
+
+                <div class="flex flex-col-reverse sm:flex-row gap-2 pt-2">
+                    <a href="{% if is_edit %}{% url 'tractor_list' %}?kind={{ kind }}{% else %}{% url 'tractor_home' %}{% endif %}"
+                       class="flex-1 text-center border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-medium py-3 rounded-lg transition-colors">ยกเลิก</a>
+                    <button type="submit" id="tractor-submit"
+                            class="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-medium py-3 rounded-lg transition-colors">บันทึก</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</main>
+<script>
+    lucide.createIcons();
+    // กันกดบันทึกซ้ำบนมือถือที่สัญญาณช้า (ไม่เช่นนั้นข้อมูลซ้ำสองรายการ)
+    document.getElementById('tractor-form').addEventListener('submit', function () {
+        var b = document.getElementById('tractor-submit');
+        b.disabled = true;
+        b.textContent = 'กำลังบันทึก...';
+    });
+</script>
+{% endblock content %}

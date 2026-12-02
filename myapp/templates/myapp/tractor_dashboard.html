@@ -1,0 +1,196 @@
+{% extends 'myapp/base.html' %}
+{% block title %}สรุปการทำงานแทรกเตอร์ | Tractor{% endblock title %}
+
+{% block content %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1"></script>
+<main class="flex-1 flex flex-col h-screen overflow-hidden">
+    <header class="min-h-16 glass-panel border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 pl-4 pr-16 md:pl-6 py-2 z-10 bg-white/80 dark:bg-slate-900/80">
+        <div class="flex items-center gap-3 pl-10 md:pl-0">
+            <div class="p-2 bg-emerald-100 dark:bg-emerald-900/50 rounded-lg text-emerald-600 dark:text-emerald-400">
+                <i data-lucide="tractor" class="w-5 h-5"></i>
+            </div>
+            <div>
+                <h1 class="text-lg font-bold text-slate-800 dark:text-slate-100 leading-tight">สรุปการทำงานแทรกเตอร์ดันเชื้อเพลิง</h1>
+                <p class="text-xs text-slate-500 dark:text-slate-400">{{ start_date }} ถึง {{ end_date }}</p>
+            </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+            <a href="{% url 'tractor_list' %}" class="text-sm text-slate-500 hover:text-slate-700 dark:hover:text-slate-300">ประวัติ</a>
+            <a href="{% url 'tractor_export_excel' %}?start={{ start_date }}&end={{ end_date }}{% if selected_unit %}&unit={{ selected_unit }}{% endif %}"
+               class="flex items-center gap-2 border border-emerald-600 text-emerald-700 hover:bg-emerald-50 px-4 py-2 rounded-lg text-sm font-medium">
+                <i data-lucide="download" class="w-4 h-4"></i>Excel
+            </a>
+            {% if can_write %}
+            <a href="{% url 'tractor_home' %}" class="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg shadow-md text-sm font-medium">
+                <i data-lucide="plus" class="w-4 h-4"></i>กรอกข้อมูล
+            </a>
+            {% endif %}
+        </div>
+    </header>
+
+    <div class="flex-1 overflow-y-auto p-4 pb-24 md:p-6 space-y-6">
+        <!-- Filters -->
+        <form method="get" class="flex flex-wrap items-end gap-3">
+            <div class="w-full sm:w-auto">
+                <label class="text-xs font-medium text-slate-500 block mb-1">ช่วงเวลา</label>
+                <div class="inline-flex bg-slate-100 dark:bg-slate-800 rounded-lg p-1">
+                    <a href="?days=7{% if selected_unit %}&unit={{ selected_unit }}{% endif %}{% if selected_shift %}&shift={{ selected_shift }}{% endif %}" class="px-3 py-1.5 rounded-md text-sm font-medium {% if not is_custom and selected_days == '7' %}bg-white dark:bg-slate-700 shadow-sm text-slate-800 dark:text-white{% else %}text-slate-500{% endif %}">7 วัน</a>
+                    <a href="?days=30{% if selected_unit %}&unit={{ selected_unit }}{% endif %}{% if selected_shift %}&shift={{ selected_shift }}{% endif %}" class="px-3 py-1.5 rounded-md text-sm font-medium {% if not is_custom and selected_days == '30' %}bg-white dark:bg-slate-700 shadow-sm text-slate-800 dark:text-white{% else %}text-slate-500{% endif %}">30 วัน</a>
+                    <a href="?days=90{% if selected_unit %}&unit={{ selected_unit }}{% endif %}{% if selected_shift %}&shift={{ selected_shift }}{% endif %}" class="px-3 py-1.5 rounded-md text-sm font-medium {% if not is_custom and selected_days == '90' %}bg-white dark:bg-slate-700 shadow-sm text-slate-800 dark:text-white{% else %}text-slate-500{% endif %}">90 วัน</a>
+                </div>
+            </div>
+            <div class="w-full sm:w-auto">
+                <label class="text-xs font-medium text-slate-500 block mb-1">ตั้งแต่</label>
+                <input type="date" name="start" value="{{ start_date }}" class="w-full sm:w-auto border border-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:text-white rounded-lg p-2.5 text-sm">
+            </div>
+            <div class="w-full sm:w-auto">
+                <label class="text-xs font-medium text-slate-500 block mb-1">ถึง</label>
+                <input type="date" name="end" value="{{ end_date }}" class="w-full sm:w-auto border border-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:text-white rounded-lg p-2.5 text-sm">
+            </div>
+            <div class="w-full sm:w-auto">
+                <label class="text-xs font-medium text-slate-500 block mb-1">เบอร์รถ</label>
+                <div class="relative">
+                    <select name="unit" class="w-full sm:w-auto border border-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:text-white rounded-lg p-2.5 pr-8 text-sm appearance-none">
+                        <option value="">ทั้งหมด</option>
+                        {% for u in units %}<option value="{{ u.pk }}" {% if selected_unit == u.pk %}selected{% endif %}>{{ u }}</option>{% endfor %}
+                    </select>
+                    <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
+                </div>
+            </div>
+            <div class="w-full sm:w-auto">
+                <label class="text-xs font-medium text-slate-500 block mb-1">กะ</label>
+                <div class="relative">
+                    <select name="shift" class="w-full sm:w-auto border border-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:text-white rounded-lg p-2.5 pr-8 text-sm appearance-none">
+                        <option value="">ทั้งสองกะ</option>
+                        <option value="day" {% if selected_shift == 'day' %}selected{% endif %}>กะเช้า</option>
+                        <option value="night" {% if selected_shift == 'night' %}selected{% endif %}>กะดึก</option>
+                    </select>
+                    <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
+                </div>
+            </div>
+            <button type="submit" class="w-full sm:w-auto bg-slate-800 hover:bg-slate-900 text-white px-4 py-2.5 rounded-lg text-sm font-medium">ดูข้อมูล</button>
+        </form>
+        {% if selected_shift %}<p class="text-xs text-slate-400 -mt-4">หมายเหตุ: ตัวกรองกะใช้กับชั่วโมงทำงาน ส่วนปริมาณน้ำมันไม่แยกตามกะ</p>{% endif %}
+
+        <!-- KPI -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
+                <p class="text-xs text-slate-400 mb-1">ชั่วโมงทำงานสุทธิ</p>
+                <p class="text-3xl font-bold text-slate-800 dark:text-slate-100">{{ total_net|floatformat:1 }}</p>
+                <p class="text-xs text-slate-400">ชม. (หักบำรุงรักษา {{ total_maint|floatformat:1 }} ชม.)</p>
+            </div>
+            <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
+                <p class="text-xs text-slate-400 mb-1">น้ำมันที่เติมรวม</p>
+                <p class="text-3xl font-bold text-slate-800 dark:text-slate-100">{{ total_liters|floatformat:0 }}</p>
+                <p class="text-xs text-slate-400">ลิตร</p>
+            </div>
+            <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
+                <p class="text-xs text-slate-400 mb-1">อัตราสิ้นเปลืองเฉลี่ย</p>
+                <p class="text-3xl font-bold text-slate-800 dark:text-slate-100">{% if fleet_lph %}{{ fleet_lph|floatformat:1 }}{% else %}-{% endif %}</p>
+                <p class="text-xs text-slate-400">ลิตร / ชม.ทำงาน</p>
+            </div>
+            <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
+                <p class="text-xs text-slate-400 mb-1">ความพร้อมเครื่องจักร (ล่าสุด)</p>
+                <p class="text-3xl font-bold text-emerald-600">{{ ready_count }}<span class="text-base text-slate-400"> พร้อม</span></p>
+                <p class="text-xs {% if not_ready_count %}text-red-600 font-medium{% else %}text-slate-400{% endif %}">ไม่พร้อม {{ not_ready_count }} · ไม่มีรายงาน {{ no_report_count }}</p>
+            </div>
+        </div>
+
+        {% if open_shifts %}
+        <div class="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4">
+            <p class="text-sm font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-2"><i data-lucide="clock" class="w-4 h-4"></i>เริ่มงานแล้วแต่ยังไม่มีบันทึกเลิกงาน (เมื่อวาน–วันนี้)</p>
+            <ul class="mt-2 text-sm text-amber-900 dark:text-amber-200 space-y-1">
+                {% for st in open_shifts %}<li>{{ st.unit }} · {{ st.get_shift_display }} · {{ st.date|date:"d/m/Y" }} เริ่ม {{ st.start_time|time:"H:i" }} — {{ st.driver_name }}</li>{% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+
+        <!-- Charts -->
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
+                <p class="text-sm font-semibold text-slate-700 dark:text-slate-200 mb-3">ชั่วโมงทำงานสุทธิ แยกตามคัน</p>
+                <div class="relative h-64"><canvas id="unitHoursChart"></canvas></div>
+            </div>
+            <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
+                <p class="text-sm font-semibold text-slate-700 dark:text-slate-200 mb-3">ชั่วโมงทำงานสุทธิ และน้ำมันที่เติม รายวัน</p>
+                <div class="relative h-64"><canvas id="dailyChart"></canvas></div>
+            </div>
+        </div>
+
+        <!-- Per-unit table -->
+        <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <p class="text-sm font-semibold text-slate-700 dark:text-slate-200 px-5 pt-4 pb-2">สรุปรายคัน</p>
+            <div class="overflow-x-auto">
+                <table class="w-full text-sm">
+                    <thead>
+                        <tr class="text-left text-xs text-slate-400 uppercase tracking-wider border-b border-slate-100 dark:border-slate-800">
+                            <th class="px-4 py-3">เบอร์</th>
+                            <th class="px-4 py-3 text-right">กะที่เลิกงาน</th>
+                            <th class="px-4 py-3 text-right">ชม.สุทธิ</th>
+                            <th class="px-4 py-3 text-right">ชม.บำรุงรักษา</th>
+                            <th class="px-4 py-3 text-right">น้ำมัน (ลิตร)</th>
+                            <th class="px-4 py-3 text-right">ลิตร/ชม.</th>
+                            <th class="px-4 py-3">ความพร้อมล่าสุด</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200">
+                        {% for s in summary %}
+                        <tr>
+                            <td class="px-4 py-3 font-medium whitespace-nowrap">{{ s.unit }}</td>
+                            <td class="px-4 py-3 text-right">{{ s.shifts }}</td>
+                            <td class="px-4 py-3 text-right">{{ s.net|floatformat:1 }}</td>
+                            <td class="px-4 py-3 text-right">{{ s.maint|floatformat:1 }}</td>
+                            <td class="px-4 py-3 text-right">{{ s.liters|floatformat:0 }}</td>
+                            <td class="px-4 py-3 text-right {% if s.lph_alert %}text-orange-600 font-semibold{% endif %}">{% if s.lph %}{{ s.lph|floatformat:1 }}{% else %}-{% endif %}</td>
+                            <td class="px-4 py-3 whitespace-nowrap">
+                                {% if s.ready is True %}<span class="text-emerald-600">พร้อม</span>
+                                {% elif s.ready is False %}<span class="text-red-600 font-semibold">ไม่พร้อม</span>
+                                {% else %}<span class="text-slate-400">ไม่มีรายงาน</span>{% endif %}
+                                {% if s.ready_date %}<span class="text-xs text-slate-400"> · {{ s.ready_date|date:"d/m" }}</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="7" class="px-4 py-8 text-center text-slate-400">ไม่มีข้อมูล</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p class="px-5 py-3 text-xs text-slate-400">ลิตร/ชม. สีส้ม = สิ้นเปลืองกว่าค่าเฉลี่ยกองรถเกิน 25% · ชั่วโมงสุทธิมาจากบันทึก "เลิกทำงาน" ที่คนขับกรอก</p>
+        </div>
+    </div>
+</main>
+<script>
+    lucide.createIcons();
+    // รอฟอนต์ไทยโหลดก่อนวาดกราฟ ไม่เช่นนั้นป้ายแกนใช้ฟอนต์สำรอง
+    document.fonts.ready.then(function () {
+        Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+        var units = {{ chart_units|safe }};
+        var unitHours = {{ chart_unit_hours|safe }};
+        var dates = {{ chart_dates|safe }};
+        var dayHours = {{ chart_day_hours|safe }};
+        var dayLiters = {{ chart_day_liters|safe }};
+
+        new Chart(document.getElementById('unitHoursChart'), {
+            type: 'bar',
+            data: { labels: units, datasets: [{ label: 'ชม.สุทธิ', data: unitHours, backgroundColor: '#10b981' }] },
+            options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
+        });
+        new Chart(document.getElementById('dailyChart'), {
+            data: {
+                labels: dates,
+                datasets: [
+                    { type: 'bar', label: 'ชม.สุทธิ', data: dayHours, backgroundColor: '#10b981', yAxisID: 'y' },
+                    { type: 'line', label: 'น้ำมัน (ลิตร)', data: dayLiters, borderColor: '#f59e0b', backgroundColor: '#f59e0b', spanGaps: true, yAxisID: 'y1' }
+                ]
+            },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                scales: {
+                    y: { beginAtZero: true, title: { display: true, text: 'ชม.' } },
+                    y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'ลิตร' } }
+                }
+            }
+        });
+    });
+</script>
+{% endblock content %}
