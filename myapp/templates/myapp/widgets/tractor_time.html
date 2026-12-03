@@ -1,0 +1,10 @@
+<div class="flex items-center gap-2">
+  {% for w in widget.subwidgets %}
+  <div class="relative flex-1">
+    {% include w.template_name with widget=w %}
+    <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
+  </div>
+  {% if forloop.first %}<span class="font-bold text-slate-500">:</span>{% endif %}
+  {% endfor %}
+  <span class="text-sm text-slate-500">น.</span>
+</div>

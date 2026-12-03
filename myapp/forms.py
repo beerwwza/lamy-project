@@ -1741,6 +1741,41 @@ def _tractor_decimal(step='0.1', placeholder=''):
                                     'inputmode': 'decimal', 'placeholder': placeholder})
 
 
+class TractorTimeWidget(forms.MultiWidget):
+    """เลือกเวลาแบบ 24 ชั่วโมง (ชั่วโมง 00-23 : นาที 00-59)
+       <input type="time"> แสดง AM/PM ตามภาษาของเครื่องผู้ใช้ ฝั่งเว็บบังคับ 24 ชม. ไม่ได้ จึงใช้ <select> สองช่องแทน"""
+    template_name = 'myapp/widgets/tractor_time.html'
+
+    def __init__(self, attrs=None):
+        hours = [('', 'ชม.')] + [(f'{h:02d}', f'{h:02d}') for h in range(24)]
+        minutes = [('', 'นาที')] + [(f'{m:02d}', f'{m:02d}') for m in range(60)]
+        widgets = [
+            forms.Select(choices=hours, attrs={'class': _TW_TRACTOR_SELECT, 'aria-label': 'ชั่วโมง'}),
+            forms.Select(choices=minutes, attrs={'class': _TW_TRACTOR_SELECT, 'aria-label': 'นาที'}),
+        ]
+        super().__init__(widgets, attrs)
+
+    def id_for_label(self, id_):
+        return f'{id_}_0' if id_ else ''   # แตะป้ายชื่อแล้วโฟกัสช่องชั่วโมง
+
+    def decompress(self, value):
+        if not value:
+            return [None, None]
+        if isinstance(value, str):   # ค่าที่ส่งกลับมาแสดงซ้ำเมื่อฟอร์มไม่ผ่าน validation
+            hh, _, mm = value.partition(':')
+            return [hh or None, mm[:2] or None]
+        return [f'{value.hour:02d}', f'{value.minute:02d}']
+
+    def value_from_datadict(self, data, files, name):
+        # รองรับทั้งช่องแยก name_0/name_1 และค่าเดียว "HH:MM" (เช่นจากสคริปต์/ทดสอบ)
+        if name in data:
+            return data.get(name) or None
+        hh, mm = data.get(f'{name}_0'), data.get(f'{name}_1')
+        if not hh and not mm:
+            return None
+        return f'{hh or ""}:{mm or ""}'
+
+
 class _TractorFormBase(forms.ModelForm):
     """ฐานของฟอร์มแทรกเตอร์: วันที่ห้ามเป็นอนาคต, กันบันทึกซ้ำ, ตัวเลขห้ามติดลบ"""
     dup_fields = ()          # ฟิลด์ที่ถ้าซ้ำกันทั้งชุดถือว่าบันทึกซ้ำ
@@ -1796,7 +1831,7 @@ class TractorWorkStartForm(_TractorFormBase):
             'date': forms.DateInput(attrs={'type': 'date', 'class': _TW_TRACTOR}),
             'unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
             'driver_name': _tractor_text('ชื่อ-นามสกุลจริง'),
-            'start_time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            'start_time': TractorTimeWidget(),
             'shift': forms.RadioSelect(),
             'start_meter': _tractor_decimal(placeholder='เช่น 12345.6'),
         }
@@ -1814,7 +1849,7 @@ class TractorWorkEndForm(_TractorFormBase):
             'date': forms.DateInput(attrs={'type': 'date', 'class': _TW_TRACTOR}),
             'unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
             'driver_name': _tractor_text('ชื่อ-นามสกุลจริง'),
-            'end_time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            'end_time': TractorTimeWidget(),
             'shift': forms.RadioSelect(),
             'end_meter': _tractor_decimal(placeholder='เช่น 12357.2'),
             'engine_hours': _tractor_decimal('0.01', 'เช่น 11.5'),
@@ -1860,7 +1895,7 @@ class TractorShiftSwapForm(_TractorFormBase):
             'replaced_unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
             'driver_name': _tractor_text('ชื่อ-นามสกุลจริง'),
             'shift': forms.RadioSelect(),
-            'swap_time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            'swap_time': TractorTimeWidget(),
         }
 
     def clean(self):
@@ -1878,7 +1913,7 @@ class TractorRefuelForm(_TractorFormBase):
         fields = ['date', 'time', 'unit', 'fueler_name', 'period', 'liters']
         widgets = {
             'date': forms.DateInput(attrs={'type': 'date', 'class': _TW_TRACTOR}),
-            'time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            'time': TractorTimeWidget(),
             'unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
             'fueler_name': _tractor_text('ชื่อพนักงานเติมน้ำมัน'),
             'period': forms.RadioSelect(),
@@ -1904,10 +1939,10 @@ class TractorCleaningForm(_TractorFormBase):
             'date': forms.DateInput(attrs={'type': 'date', 'class': _TW_TRACTOR}),
             'unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
             'driver_name': _tractor_text('ชื่อ-นามสกุลจริง'),
-            'time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            'time': TractorTimeWidget(),
             'shift': forms.RadioSelect(),
             'is_ready': forms.RadioSelect(),
-            'return_time': forms.TimeInput(attrs={'type': 'time', 'class': _TW_TRACTOR}),
+            'return_time': TractorTimeWidget(),
             **{f: forms.CheckboxInput(attrs={'class': 'w-6 h-6 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500'})
                for f, _ in TRACTOR_CLEANING_CHECKS},
         }

@@ -2735,3 +2735,51 @@ class TractorDashboardExportTests(TractorBase):
         names = [row[3].value for row in refuel_ws.iter_rows(min_row=2)]
         self.assertIn("'=HYPERLINK(\"x\")", names)
         self.assertNotIn('=HYPERLINK("x")', names)
+
+
+class TractorTimeWidget24hTests(TractorBase):
+    def test_forms_render_24h_selects_not_native_time_input(self):
+        c = self.login(self.ext)
+        for kind in ('start', 'end', 'swap', 'refuel', 'cleaning'):
+            html = c.get(reverse('tractor_add', args=[kind])).content.decode()
+            self.assertNotIn('type="time"', html, kind)
+            self.assertIn('value="23"', html, kind)       # ชั่วโมงมี 00-23
+            self.assertNotIn('PM', html, kind)
+
+    def test_hour_choices_are_00_to_23_only(self):
+        from .forms import TractorTimeWidget
+        hour_values = [v for v, _ in TractorTimeWidget().widgets[0].choices if v]
+        self.assertEqual(hour_values[0], '00')
+        self.assertEqual(hour_values[-1], '23')
+        self.assertEqual(len(hour_values), 24)
+
+    def test_post_split_hour_minute(self):
+        payload = self.start_payload()
+        del payload['start_time']
+        payload.update({'start_time_0': '18', 'start_time_1': '07'})
+        self.login(self.ext).post(reverse('tractor_add', args=['start']), payload)
+        self.assertEqual(TractorWorkStart.objects.get().start_time.strftime('%H:%M'), '18:07')
+
+    def test_half_selected_time_rejected_and_keeps_chosen_hour(self):
+        payload = self.start_payload()
+        del payload['start_time']
+        payload.update({'start_time_0': '18', 'start_time_1': ''})
+        r = self.login(self.ext).post(reverse('tractor_add', args=['start']), payload)
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(TractorWorkStart.objects.exists())
+        self.assertIn('value="18" selected', r.content.decode())
+
+    def test_edit_form_preselects_saved_time(self):
+        obj = TractorWorkStart.objects.create(date=timezone.localdate(), unit=self.unit1, driver_name='a',
+                                              start_time='05:09', shift='day', created_by=self.ext)
+        html = self.login(self.ext).get(reverse('tractor_edit', args=['start', obj.pk])).content.decode()
+        self.assertIn('value="05" selected', html)
+        self.assertIn('value="09" selected', html)
+
+    def test_optional_return_time_can_stay_empty(self):
+        r = self.login(self.ext).post(reverse('tractor_add', args=['cleaning']), {
+            'date': timezone.localdate().isoformat(), 'unit': self.unit1.pk, 'driver_name': 'x',
+            'time_0': '17', 'time_1': '00', 'shift': 'day', 'is_ready': 'True',
+            'return_time_0': '', 'return_time_1': ''})
+        self.assertEqual(r.status_code, 302)
+        self.assertIsNone(TractorCleaning.objects.get().return_time)
