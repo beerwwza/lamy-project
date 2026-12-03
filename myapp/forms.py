@@ -1934,7 +1934,7 @@ class TractorCleaningForm(_TractorFormBase):
         model = TractorCleaning
         fields = (['date', 'unit', 'driver_name', 'time', 'shift']
                   + [f for f, _ in TRACTOR_CLEANING_CHECKS]
-                  + ['is_ready', 'return_time'])
+                  + ['is_ready', 'return_time', 'notes'])
         widgets = {
             'date': forms.DateInput(attrs={'type': 'date', 'class': _TW_TRACTOR}),
             'unit': forms.Select(attrs={'class': _TW_TRACTOR_SELECT}),
@@ -1943,6 +1943,8 @@ class TractorCleaningForm(_TractorFormBase):
             'shift': forms.RadioSelect(),
             'is_ready': forms.RadioSelect(),
             'return_time': TractorTimeWidget(),
+            'notes': forms.Textarea(attrs={'class': _TW_TRACTOR, 'rows': 3, 'maxlength': 500,
+                                           'placeholder': 'บันทึกเพิ่มเติม เช่น อาการผิดปกติ ชิ้นส่วนที่ต้องซ่อม (ไม่บังคับ)'}),
             **{f: forms.CheckboxInput(attrs={'class': 'w-6 h-6 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500'})
                for f, _ in TRACTOR_CLEANING_CHECKS},
         }

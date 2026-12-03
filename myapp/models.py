@@ -3327,6 +3327,7 @@ class TractorCleaning(_TractorLogBase):
     under_plate_locked = models.BooleanField(default=False, verbose_name=TRACTOR_CLEANING_CHECKS[6][1])
     is_ready = models.BooleanField(choices=TRACTOR_READY_CHOICES, verbose_name="เครื่องจักรพร้อมทำงาน")
     return_time = models.TimeField(null=True, blank=True, verbose_name="เวลาที่รถขึ้นกลับไปทำงานคืน")
+    notes = models.TextField(max_length=500, null=True, blank=True, verbose_name="หมายเหตุ")
 
     class Meta(_TractorLogBase.Meta):
         verbose_name = "ทำความสะอาดและเช็คความพร้อม"

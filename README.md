@@ -645,7 +645,7 @@ Tractor Tracking (แทรกเตอร์ดันเชื้อเพล�
 ├── TractorWorkEnd         (unit FK PROTECT, date, shift, driver_name, end_time, end_meter, engine_hours, maintenance_hours, net_hours)
 ├── TractorShiftSwap       (unit = คันใหม่, replaced_unit = คันที่ไปแทน, date, shift, driver_name, swap_time)
 ├── TractorRefuel          (unit, date, time, fueler_name, period morning/evening, liters)
-└── TractorCleaning        (unit, date, time, shift, driver_name, เช็กลิสต์ 7 ช่อง Boolean, is_ready, return_time)
+└── TractorCleaning        (unit, date, time, shift, driver_name, เช็กลิสต์ 7 ช่อง Boolean, is_ready, return_time, notes)
 
 ```
 

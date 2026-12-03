@@ -8552,6 +8552,7 @@ TRACTOR_KINDS = {
             ('เช็กลิสต์', lambda o: f'{o.checks_done()}/{len(TRACTOR_CLEANING_CHECKS)}'),
             ('ความพร้อม', lambda o: 'พร้อม' if o.is_ready else 'ไม่พร้อม'),
             ('เวลาขึ้นกลับ', lambda o: _t_time(o.return_time)),
+            ('หมายเหตุ', lambda o: o.notes or ''),
         ],
     },
 }

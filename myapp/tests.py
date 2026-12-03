@@ -2783,3 +2783,21 @@ class TractorTimeWidget24hTests(TractorBase):
             'return_time_0': '', 'return_time_1': ''})
         self.assertEqual(r.status_code, 302)
         self.assertIsNone(TractorCleaning.objects.get().return_time)
+
+    def test_cleaning_notes_saved_and_optional(self):
+        base = {'date': timezone.localdate().isoformat(), 'unit': self.unit1.pk, 'driver_name': 'x',
+                'time_0': '17', 'time_1': '00', 'shift': 'day', 'is_ready': 'True',
+                'return_time_0': '', 'return_time_1': ''}
+        c = self.login(self.ext)
+        self.assertEqual(c.post(reverse('tractor_add', args=['cleaning']), base).status_code, 302)
+        self.assertEqual(c.post(reverse('tractor_add', args=['cleaning']),
+                                {**base, 'time_1': '30', 'notes': 'น้ำมันไฮดรอลิกซึม'}).status_code, 302)
+        self.assertEqual(TractorCleaning.objects.get(time='17:30').notes, 'น้ำมันไฮดรอลิกซึม')
+        self.assertFalse(TractorCleaning.objects.get(time='17:00').notes)
+
+    def test_cleaning_notes_over_500_chars_rejected(self):
+        r = self.login(self.ext).post(reverse('tractor_add', args=['cleaning']), {
+            'date': timezone.localdate().isoformat(), 'unit': self.unit1.pk, 'driver_name': 'x',
+            'time_0': '17', 'time_1': '00', 'shift': 'day', 'is_ready': 'True', 'notes': 'ก' * 501})
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(TractorCleaning.objects.exists())
