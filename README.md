@@ -212,7 +212,7 @@ lamy-project/
 │   ├── middleware.py               # ExternalUserRestrictionMiddleware (allowlist for 'Tractor External' group)
 │   ├── context_processors.py       # is_tractor_external flag for templates
 │   ├── management/commands/        # import_material_master, link_material_master, backfills
-│   ├── migrations/                 # 120 database migration files
+│   ├── migrations/                 # 121 database migration files
 │   └── templates/
 │       └── myapp/
 │           ├── base.html           # Master layout with navigation
@@ -651,7 +651,7 @@ Tractor Tracking (แทรกเตอร์ดันเชื้อเพล�
 
 Google Drive uploads (`RepairDocument` and Lathe job attachments → `LAMY/Lathe/<year>/<job_no>`; Drive files are not deleted when a record is removed/replaced) ไม่ใช้ Google API SDK โดยตรง — ส่งไฟล์ผ่าน Google Apps Script Web App (`gas_webapp_script.js`, ตั้งค่า URL ที่ `GAS_WEBAPP_URL` ใน `.env`). ไฟล์ที่อัปโหลดสำเร็จจะถูกตั้งสิทธิ์เป็น "Anyone with the link — Viewer" อัตโนมัติ.
 
-Database migrations: **120 migration files** in `myapp/migrations/`.
+Database migrations: **121 migration files** in `myapp/migrations/`.
 
 ---
 
