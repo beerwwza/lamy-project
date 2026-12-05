@@ -2801,3 +2801,31 @@ class TractorTimeWidget24hTests(TractorBase):
             'time_0': '17', 'time_1': '00', 'shift': 'day', 'is_ready': 'True', 'notes': 'ก' * 501})
         self.assertEqual(r.status_code, 200)
         self.assertFalse(TractorCleaning.objects.exists())
+
+
+class TractorHoursDisplayTests(TractorBase):
+    """ชั่วโมงทศนิยม -> ชม./นาที ต้องตรงกันทุกที่ (12.5 = 12 ชม. 30 นาที ไม่ใช่ 12 ชม. 50 นาที)"""
+
+    def test_hours_to_hm_conversion(self):
+        from myapp.templatetags.tractor_extras import hours_to_hm
+        self.assertEqual(hours_to_hm(12.5), '12 ชม. 30 นาที')
+        self.assertEqual(hours_to_hm(Decimal('12.8')), '12 ชม. 48 นาที')
+        self.assertEqual(hours_to_hm(Decimal('12.75')), '12 ชม. 45 นาที')
+        self.assertEqual(hours_to_hm(12), '12 ชม.')
+        self.assertEqual(hours_to_hm(0.5), '30 นาที')
+        self.assertEqual(hours_to_hm(0), '0 ชม.')
+        self.assertEqual(hours_to_hm(None), '')
+        self.assertEqual(hours_to_hm(Decimal('11.999')), '12 ชม.')
+
+    def test_end_form_explains_decimal_hours(self):
+        html = self.login(self.ext).get(reverse('tractor_add', args=['end'])).content.decode()
+        self.assertIn('12.5 = 12 ชม. 30 นาที', html)
+        self.assertEqual(html.count('data-hours="1"'), 3)
+
+    def test_dashboard_and_list_show_hm(self):
+        TractorWorkEnd.objects.create(date=timezone.localdate(), unit=self.unit1, driver_name='a', end_time='18:00',
+                                      shift='day', end_meter=1, engine_hours=Decimal('12.5'),
+                                      maintenance_hours=0, net_hours=Decimal('12.5'), created_by=self.ext)
+        c = self.login(self.ext)
+        self.assertIn('12 ชม. 30 นาที', c.get(reverse('tractor_dashboard')).content.decode())
+        self.assertIn('12 ชม. 30 นาที', c.get(reverse('tractor_list') + '?kind=end').content.decode())

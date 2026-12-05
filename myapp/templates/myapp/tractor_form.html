@@ -50,6 +50,7 @@
                     {% else %}
                     {{ field }}
                     {% endif %}
+                    {% if field.help_text %}<p class="text-xs text-slate-400 mt-1">{{ field.help_text }}</p>{% endif %}
                     {% if field.errors %}<p class="text-red-500 text-xs mt-1">{{ field.errors|join:" " }}</p>{% endif %}
                 </div>
                 {% endif %}
@@ -67,6 +68,24 @@
 </main>
 <script>
     lucide.createIcons();
+    // ช่องชั่วโมงทศนิยม: แสดงตัวอย่างแปลงเป็น "ชม. นาที" ทันทีที่พิมพ์ กันเข้าใจผิดว่า 12.30 = 12 ชม. 30 นาที
+    function hoursToHm(v) {
+        var t = Math.round(parseFloat(v) * 60);
+        if (isNaN(t) || t < 0) return '';
+        var h = Math.floor(t / 60), m = t % 60;
+        if (h && m) return h + ' ชม. ' + m + ' นาที';
+        if (h) return h + ' ชม.';
+        if (m) return m + ' นาที';
+        return '0 ชม.';
+    }
+    document.querySelectorAll('input[data-hours]').forEach(function (inp) {
+        var out = document.createElement('p');
+        out.className = 'text-sm font-medium text-emerald-600 mt-1';
+        inp.insertAdjacentElement('afterend', out);
+        function upd() { var t = hoursToHm(inp.value); out.textContent = t ? '= ' + t : ''; }
+        inp.addEventListener('input', upd);
+        upd();
+    });
     // กันกดบันทึกซ้ำบนมือถือที่สัญญาณช้า (ไม่เช่นนั้นข้อมูลซ้ำสองรายการ)
     document.getElementById('tractor-form').addEventListener('submit', function () {
         var b = document.getElementById('tractor-submit');

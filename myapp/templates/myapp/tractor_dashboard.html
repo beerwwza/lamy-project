@@ -1,4 +1,5 @@
 {% extends 'myapp/base.html' %}
+{% load tractor_extras %}
 {% block title %}สรุปการทำงานแทรกเตอร์ | Tractor{% endblock title %}
 
 {% block content %}
@@ -76,8 +77,8 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
                 <p class="text-xs text-slate-400 mb-1">ชั่วโมงทำงานสุทธิ</p>
-                <p class="text-3xl font-bold text-slate-800 dark:text-slate-100">{{ total_net|floatformat:1 }}</p>
-                <p class="text-xs text-slate-400">ชม. (หักบำรุงรักษา {{ total_maint|floatformat:1 }} ชม.)</p>
+                <p class="text-3xl font-bold text-slate-800 dark:text-slate-100">{{ total_net|floatformat:2 }}</p>
+                <p class="text-xs text-slate-400">ชม. = {{ total_net|hm }} (หักบำรุงรักษา {{ total_maint|floatformat:2 }} ชม. = {{ total_maint|hm }})</p>
             </div>
             <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5">
                 <p class="text-xs text-slate-400 mb-1">น้ำมันที่เติมรวม</p>
@@ -138,8 +139,8 @@
                         <tr>
                             <td class="px-4 py-3 font-medium whitespace-nowrap">{{ s.unit }}</td>
                             <td class="px-4 py-3 text-right">{{ s.shifts }}</td>
-                            <td class="px-4 py-3 text-right">{{ s.net|floatformat:1 }}</td>
-                            <td class="px-4 py-3 text-right">{{ s.maint|floatformat:1 }}</td>
+                            <td class="px-4 py-3 text-right whitespace-nowrap">{{ s.net|floatformat:2 }}<span class="block text-xs text-slate-400">{{ s.net|hm }}</span></td>
+                            <td class="px-4 py-3 text-right whitespace-nowrap">{{ s.maint|floatformat:2 }}<span class="block text-xs text-slate-400">{{ s.maint|hm }}</span></td>
                             <td class="px-4 py-3 text-right">{{ s.liters|floatformat:0 }}</td>
                             <td class="px-4 py-3 text-right {% if s.lph_alert %}text-orange-600 font-semibold{% endif %}">{% if s.lph %}{{ s.lph|floatformat:1 }}{% else %}-{% endif %}</td>
                             <td class="px-4 py-3 whitespace-nowrap">
@@ -155,7 +156,7 @@
                     </tbody>
                 </table>
             </div>
-            <p class="px-5 py-3 text-xs text-slate-400">ลิตร/ชม. สีส้ม = สิ้นเปลืองกว่าค่าเฉลี่ยกองรถเกิน 25% · ชั่วโมงสุทธิมาจากบันทึก "เลิกทำงาน" ที่คนขับกรอก</p>
+            <p class="px-5 py-3 text-xs text-slate-400">ลิตร/ชม. สีส้ม = สิ้นเปลืองกว่าค่าเฉลี่ยกองรถเกิน 25% · ชั่วโมงเป็นทศนิยม (12.5 = 12 ชม. 30 นาที) · ชั่วโมงสุทธิมาจากบันทึก "เลิกทำงาน" ที่คนขับกรอก</p>
         </div>
     </div>
 </main>
@@ -169,11 +170,18 @@
         var dates = {{ chart_dates|safe }};
         var dayHours = {{ chart_day_hours|safe }};
         var dayLiters = {{ chart_day_liters|safe }};
+        function hoursToHm(v) {
+            var t = Math.round(v * 60), h = Math.floor(t / 60), m = t % 60;
+            return h + ' ชม. ' + m + ' นาที';
+        }
+        var hoursTip = { callbacks: { label: function (c) {
+            return c.dataset.yAxisID === 'y1' ? c.dataset.label + ': ' + c.parsed.y
+                : c.dataset.label + ': ' + c.parsed.y + ' (' + hoursToHm(c.parsed.y) + ')'; } } };
 
         new Chart(document.getElementById('unitHoursChart'), {
             type: 'bar',
             data: { labels: units, datasets: [{ label: 'ชม.สุทธิ', data: unitHours, backgroundColor: '#10b981' }] },
-            options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
+            options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: hoursTip }, scales: { y: { beginAtZero: true, title: { display: true, text: 'ชม. (ทศนิยม)' } } } }
         });
         new Chart(document.getElementById('dailyChart'), {
             data: {
@@ -185,8 +193,9 @@
             },
             options: {
                 responsive: true, maintainAspectRatio: false,
+                plugins: { tooltip: hoursTip },
                 scales: {
-                    y: { beginAtZero: true, title: { display: true, text: 'ชม.' } },
+                    y: { beginAtZero: true, title: { display: true, text: 'ชม. (ทศนิยม)' } },
                     y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'ลิตร' } }
                 }
             }

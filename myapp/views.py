@@ -8494,6 +8494,9 @@ def _t_time(v):
     return v.strftime('%H:%M') if v else ''
 
 
+from .templatetags.tractor_extras import hours_to_hm as _t_hm  # noqa: E402
+
+
 def _t_num(v):
     return '' if v is None else float(v)
 
@@ -8520,8 +8523,10 @@ TRACTOR_KINDS = {
             ('วันที่', lambda o: _t_date(o.date)), ('เบอร์', lambda o: str(o.unit)),
             ('กะ', lambda o: o.get_shift_display()), ('คนขับ', lambda o: o.driver_name),
             ('เวลาเลิก', lambda o: _t_time(o.end_time)), ('มิเตอร์เลิก', lambda o: _t_num(o.end_meter)),
-            ('ชม.จากมิเตอร์', lambda o: _t_num(o.engine_hours)), ('ชม.บำรุงรักษา', lambda o: _t_num(o.maintenance_hours)),
-            ('ชม.สุทธิ', lambda o: _t_num(o.net_hours)),
+            ('ชม.จากมิเตอร์ (ทศนิยม)', lambda o: _t_num(o.engine_hours)),
+            ('ชม.บำรุงรักษา (ทศนิยม)', lambda o: _t_num(o.maintenance_hours)),
+            ('ชม.สุทธิ (ทศนิยม)', lambda o: _t_num(o.net_hours)),
+            ('ชม.สุทธิ (ชม. นาที)', lambda o: _t_hm(o.net_hours)),
         ],
     },
     'swap': {
@@ -8814,9 +8819,10 @@ def tractor_export_excel(request):
 
     ws = wb.active
     ws.title = 'สรุปต่อรถ'
-    ws.append(['เบอร์', 'จำนวนกะที่เลิกงาน', 'ชม.จากมิเตอร์', 'ชม.บำรุงรักษา', 'ชม.สุทธิ', 'น้ำมัน (ลิตร)', 'ลิตร/ชม.', 'ความพร้อมล่าสุด', 'วันที่เช็กล่าสุด'])
+    ws.append(['เบอร์', 'จำนวนกะที่เลิกงาน', 'ชม.จากมิเตอร์ (ทศนิยม)', 'ชม.บำรุงรักษา (ทศนิยม)', 'ชม.สุทธิ (ทศนิยม)',
+               'ชม.สุทธิ (ชม. นาที)', 'น้ำมัน (ลิตร)', 'ลิตร/ชม. (ทศนิยม)', 'ความพร้อมล่าสุด', 'วันที่เช็กล่าสุด'])
     for s in _tractor_unit_summary(start_date, end_date, unit_id):
-        ws.append([s['unit'].number, s['shifts'], float(s['engine']), float(s['maint']), float(s['net']),
+        ws.append([s['unit'].number, s['shifts'], float(s['engine']), float(s['maint']), float(s['net']), _t_hm(s['net']),
                    float(s['liters']), round(float(s['lph']), 2) if s['lph'] else '',
                    {True: 'พร้อม', False: 'ไม่พร้อม', None: 'ไม่มีรายงาน'}[s['ready']],
                    _t_date(s['ready_date']) if s['ready_date'] else ''])

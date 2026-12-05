@@ -1741,6 +1741,16 @@ def _tractor_decimal(step='0.1', placeholder=''):
                                     'inputmode': 'decimal', 'placeholder': placeholder})
 
 
+TRACTOR_HOURS_HELP = 'กรอกเป็นชั่วโมงทศนิยม เช่น 12.5 = 12 ชม. 30 นาที (ไม่ใช่ 12 ชม. 50 นาที), 12.75 = 12 ชม. 45 นาที'
+
+
+def _tractor_hours(placeholder=''):
+    """ช่องชั่วโมงทำงาน: ชั่วโมงทศนิยมเหมือนมิเตอร์รถ; data-hours ให้ฟอร์มแสดงตัวอย่างแปลงเป็น ชม./นาที"""
+    w = _tractor_decimal('0.01', placeholder)
+    w.attrs['data-hours'] = '1'
+    return w
+
+
 class TractorTimeWidget(forms.MultiWidget):
     """เลือกเวลาแบบ 24 ชั่วโมง (ชั่วโมง 00-23 : นาที 00-59)
        <input type="time"> แสดง AM/PM ตามภาษาของเครื่องผู้ใช้ ฝั่งเว็บบังคับ 24 ชม. ไม่ได้ จึงใช้ <select> สองช่องแทน"""
@@ -1852,15 +1862,17 @@ class TractorWorkEndForm(_TractorFormBase):
             'end_time': TractorTimeWidget(),
             'shift': forms.RadioSelect(),
             'end_meter': _tractor_decimal(placeholder='เช่น 12357.2'),
-            'engine_hours': _tractor_decimal('0.01', 'เช่น 11.5'),
-            'maintenance_hours': _tractor_decimal('0.01', 'ไม่มีให้ใส่ 0'),
-            'net_hours': _tractor_decimal('0.01', 'เว้นว่าง = คำนวณให้อัตโนมัติ'),
+            'engine_hours': _tractor_hours('เช่น 11.5'),
+            'maintenance_hours': _tractor_hours('ไม่มีให้ใส่ 0'),
+            'net_hours': _tractor_hours('เว้นว่าง = คำนวณให้อัตโนมัติ'),
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         for name in ('end_meter', 'engine_hours', 'maintenance_hours'):
             self.fields[name].required = True
+        for name in ('engine_hours', 'maintenance_hours', 'net_hours'):
+            self.fields[name].help_text = TRACTOR_HOURS_HELP
 
     def clean(self):
         cleaned = super().clean()
