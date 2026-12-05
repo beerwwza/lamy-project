@@ -8523,11 +8523,15 @@ TRACTOR_KINDS = {
             ('วันที่', lambda o: _t_date(o.date)), ('เบอร์', lambda o: str(o.unit)),
             ('กะ', lambda o: o.get_shift_display()), ('คนขับ', lambda o: o.driver_name),
             ('เวลาเลิก', lambda o: _t_time(o.end_time)), ('มิเตอร์เลิก', lambda o: _t_num(o.end_meter)),
+            ('ชม.จากมิเตอร์', lambda o: _t_hm(o.engine_hours)),
+            ('ชม.บำรุงรักษา', lambda o: _t_hm(o.maintenance_hours)),
+            ('ชม.สุทธิ', lambda o: _t_hm(o.net_hours)),
             ('ชม.จากมิเตอร์ (ทศนิยม)', lambda o: _t_num(o.engine_hours)),
             ('ชม.บำรุงรักษา (ทศนิยม)', lambda o: _t_num(o.maintenance_hours)),
             ('ชม.สุทธิ (ทศนิยม)', lambda o: _t_num(o.net_hours)),
-            ('ชม.สุทธิ (ชม. นาที)', lambda o: _t_hm(o.net_hours)),
         ],
+        # คอลัมน์ตัวเลขทศนิยมไว้ให้ Excel รวมยอด; หน้าประวัติแสดงเฉพาะ ชม./นาที
+        'excel_only': ('ชม.จากมิเตอร์ (ทศนิยม)', 'ชม.บำรุงรักษา (ทศนิยม)', 'ชม.สุทธิ (ทศนิยม)'),
     },
     'swap': {
         'model': TractorShiftSwap, 'form': TractorShiftSwapForm, 'title': 'ขึ้นสลับทำงาน', 'icon': 'repeat',
@@ -8681,14 +8685,14 @@ def tractor_list(request):
     truncated = len(objs) > limit
     rows = [{
         'obj': o,
-        'cells': [fn(o) for _, fn in cfg['columns']],
+        'cells': [fn(o) for h, fn in cfg['columns'] if h not in cfg.get('excel_only', ())],
         'can_edit': _can_edit_tractor_entry(request.user, o) if (request.user.is_superuser or request.user.has_perm('myapp.write_tractor')) else False,
         'by': (o.created_by.get_full_name() or o.created_by.username) if o.created_by else '-',
         'at': timezone.localtime(o.created_at).strftime('%d/%m/%Y %H:%M'),
     } for o in objs[:limit]]
     return render(request, 'myapp/tractor_list.html', {
         'kinds': [(k, c['title']) for k, c in TRACTOR_KINDS.items()],
-        'kind': kind, 'cfg': cfg, 'headers': [h for h, _ in cfg['columns']], 'rows': rows,
+        'kind': kind, 'cfg': cfg, 'headers': [h for h, _ in cfg['columns'] if h not in cfg.get('excel_only', ())], 'rows': rows,
         'truncated': truncated, 'limit': limit,
         'units': TractorUnit.objects.order_by('number'), 'selected_unit': unit_id,
         'selected_days': days_param, 'is_custom': is_custom,

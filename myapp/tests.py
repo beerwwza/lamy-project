@@ -2829,3 +2829,20 @@ class TractorHoursDisplayTests(TractorBase):
         c = self.login(self.ext)
         self.assertIn('12 ชม. 30 นาที', c.get(reverse('tractor_dashboard')).content.decode())
         self.assertIn('12 ชม. 30 นาที', c.get(reverse('tractor_list') + '?kind=end').content.decode())
+
+    def test_list_shows_hm_only_and_excel_keeps_decimal(self):
+        import io
+        from openpyxl import load_workbook
+        TractorWorkEnd.objects.create(date=timezone.localdate(), unit=self.unit1, driver_name='a', end_time='18:00',
+                                      shift='day', end_meter=1, engine_hours=Decimal('13.8'),
+                                      maintenance_hours=0, net_hours=Decimal('13.8'), created_by=self.ext)
+        c = self.login(self.ext)
+        html = c.get(reverse('tractor_list') + '?kind=end').content.decode()
+        self.assertIn('13 ชม. 48 นาที', html)
+        self.assertNotIn('(ทศนิยม)', html)
+        wb = load_workbook(io.BytesIO(c.get(reverse('tractor_export_excel')).content))
+        ws = wb['เลิกทำงาน']
+        headers = [cell.value for cell in ws[1]]
+        row = [cell.value for cell in ws[2]]
+        self.assertEqual(row[headers.index('ชม.จากมิเตอร์')], '13 ชม. 48 นาที')
+        self.assertEqual(row[headers.index('ชม.จากมิเตอร์ (ทศนิยม)')], 13.8)
